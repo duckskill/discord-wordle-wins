@@ -30,11 +30,11 @@ API = "https://discord.com/api/v10"
 READ_PERMISSIONS = 1024 + 65536          # View Channels + Read Message History
 DISCORD_EPOCH_MS = 1420070400000
 WORDLE_DAY_ZERO = dt.date(2021, 6, 19)
-SCAN_FROM = dt.datetime(2021, 12, 1, tzinfo=dt.timezone.utc)  # score sharing began that month
 
 DEFAULT_CONFIG = {
     "server_id": "",
     "channel_ids": [],
+    "start_date": "2021-12-01",          # Wordle score sharing began that month
     "min_players_for_a_win": 1,
     "same_person": {},
 }
@@ -229,11 +229,21 @@ def remember(data, user, nick=None):
             names[key] = value
 
 
+def start_of(config):
+    """The oldest message id worth reading, from the start_date setting."""
+    try:
+        day = dt.date.fromisoformat(config["start_date"])
+    except (TypeError, ValueError):
+        raise Stop('In config.json, write start_date like "2025-01-31".')
+    return snowflake(dt.datetime.combine(day, dt.time(), dt.timezone.utc))
+
+
 def scan(discord, config, channel_names, data):
-    start = str(snowflake(SCAN_FROM))
+    start = start_of(config)
     for channel in config["channel_ids"]:
         name = "#" + channel_names.get(channel, channel)
-        after, read, found = data["read_up_to"].get(channel, start), 0, 0
+        # Carry on from last time, or jump ahead if the start date is later than that.
+        after, read, found = str(max(int(data["read_up_to"].get(channel, 0)), start)), 0, 0
         while True:
             try:
                 page = discord.get(f"/channels/{channel}/messages?limit=100&after={after}")

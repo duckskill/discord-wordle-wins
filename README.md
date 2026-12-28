@@ -46,6 +46,8 @@ and the app's daily summary counts once. Old puzzles from the archive are left o
 
 `config.json` is created on the first run.
 
+- `start_date`: skips messages before this day, for example `"2025-01-01"`. If you later change it to
+  an earlier day, run `python wordle.py --full`.
 - `min_players_for_a_win`: set to 2 to ignore days when only one person played.
 - `same_person`: joins two names, for example `{"Old Name": "New Name"}`.
 

@@ -37,4 +37,13 @@ w.scan(F(),c,{},data); g,cl=w.tally(data,c); print(json.dumps(g)); assert len(g)
 assert g[0]["winners"]==["Name 3"] and g[0]["scores"]=={"Name 1":3,"Name 2":3,"Name 3":2,"Al":4,"u4":7}
 b=len(data["messages"]); store["w"].append(msg(f"Wordle {n+1} 4/6",d+dt.timedelta(days=1),"1"))
 w.scan(F(),c,{},data); assert len(data["messages"])==b+1 and len(w.tally(data,c)[0])==2
+# A later start date skips saved progress from earlier years; an earlier one doesn't go back.
+class Asked(F):
+    def get(s,p):
+        if "/messages" in p: asked.append(int(p.split("after=")[1])); return []
+        return super().get(p)
+for saved,start,expect in [("5","2025-01-01","2025-01-01"),(None,"2025-01-01","2025-01-01"),(str(w.snowflake(d)),"2025-01-01",None)]:
+    asked=[]; data["read_up_to"]={"g":saved} if saved else {}
+    w.scan(Asked(),{**c,"channel_ids":["g"],"start_date":start},{},data)
+    assert asked==[w.snowflake(dt.datetime.fromisoformat(expect+"T00:00+00:00")) if expect else int(saved)]
 print("ok")
