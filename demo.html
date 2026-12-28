@@ -403,7 +403,8 @@ function track(f, t) {
   } else scenery(m, t, dusk);
 
   const lead = mix(560, 930, smooth((t - INTRO) / (weeks ? 3 : (finish - INTRO) * 0.7))), running = t > INTRO * 0.72, go = smooth((t - INTRO * 0.72) / 0.7);
-  for (const x of gates) { const gx = lead + 40 - (t - x.t) * 250; if (allTime && gx > -200 && gx < W + 200) checkers(gx, 2, monthLong(x.next)); }
+  let sign = INTRO - 0.7;      // a very short month gets no line, so its sign can't cover START, FINISH or the next month
+  for (const x of gates) { if (x.t - sign < 1 || finish - x.t < 1) continue; sign = x.t; const gx = lead + 40 - (t - x.t) * 250; if (allTime && gx > -200 && gx < W + 200) checkers(gx, 2, monthLong(x.next)); }
   for (const x of phases) if (!x.table) { const gx = lead + 40 - (t - x.end) * 250; if (gx > -200 && gx < W + 200) checkers(gx, 4, weeks && x.week < weeks.length - 1 ? `End of ${weeks[x.week].label}` : "FINISH"); }
   g.globalAlpha = shrink;
   if (t < INTRO + 4) checkers(612 - Math.max(0, t - INTRO * 0.72) * 250, 2, "START");
@@ -513,7 +514,7 @@ function track(f, t) {
     if (points) text(points.toLocaleString("en-US"), 380, 52, 62, { fill: INK, weight: 700, align: "right" }); if (points) text("points", 380, 98, 30, { fill: INK, weight: 500, align: "right" }); g.restore();
   };
   if (weeks) for (const x of phases) { if (x.table) { const w = weeks[x.week], won = w.winners || []; if (won.length) card(won, w.points[won[0]], `${w.label} ${w.final ? "winner" : "leader"}${won.length > 1 ? "s" : ""}${w.final ? "" : " so far"}`, t - x.start, 2.55); } }
-  else if (measure === "points" && allTime) gates.forEach((x, k) => { const won = months.find(q => q.month === x.done); if (won) card(won.winners, null, `${monthLong(x.done)} winner${won.winners.length > 1 ? "s" : ""}`, t - x.t, Math.min(2.5, ((gates[k + 1] || { t: finish }).t - x.t) * 0.94)); });
+  else if (measure === "points" && allTime) gates.forEach((x, k) => { const won = months.find(q => q.month === x.done); if (won) card(won.winners, null, `${monthLong(x.done)} winner${won.winners.length > 1 ? "s" : ""}`, t - x.t, Math.min(2.5, ((gates[k + 1] || { t: model.wipeAt }).t - x.t) * 0.94)); });
   if (t > finish) confetti((t - finish) * 1.7, 70);
 }
 
