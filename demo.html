@@ -89,6 +89,8 @@ const SEASONS = [
 
 /* ---------- Helpers ---------- */
 const W = 1200, H = 900, FPS = 30;
+// Playback speed: 0.75 plays everything 25% slower than the times written below.
+const SPEED = 0.75, TICKS = FPS / SPEED;
 const $ = id => document.getElementById(id);
 const canvas = $("stage");
 let g = canvas.getContext("2d");
@@ -173,7 +175,7 @@ function build(measure) {
   });
   else leg(0, n, allTime ? clamp(n * 0.2, 17, 38) : clamp(n * 0.55, 8, 16), null, zero);
   const plain = phases.length === 1 && !weeks, totalsEnd = weeks ? sofar : phases[0].totals.at(-1);
-  const finish = clock, wipeAt = finish + (weeks ? 0.2 : 1.5), podiumAt = wipeAt + 0.55, total = podiumAt + 7, frames = Math.round(total * FPS);
+  const finish = clock, wipeAt = finish + (weeks ? 0.2 : 1.5), podiumAt = wipeAt + 0.55, total = podiumAt + 7, frames = Math.round(total * TICKS);
 
   let final = byPoints(totalsEnd), end = totalsEnd, rank = players.map((_, p) => 1 + end.filter(v => v > end[p]).length);
   if (weeks) {
@@ -191,7 +193,7 @@ function build(measure) {
   const state = [], ranks = [], gaps = [];
   let tie = nameSeat, current = null, seats = null, pull = 1;
   for (let f = 0; f < frames; f++) {
-    const t = f / FPS, phase = phases.findLast(x => x.start <= t) || phases[0], u = clamp((t - phase.start) / (phase.end - phase.start));
+    const t = f / TICKS, phase = phases.findLast(x => x.start <= t) || phases[0], u = clamp((t - phase.start) / (phase.end - phase.start));
     if (phase !== current) {
       if (current && current.table) tie = sorted(current.sofar, current.week === phases.at(-1).week ? seat : seats.at(-1));
       current = phase;
@@ -211,14 +213,14 @@ function build(measure) {
     state.push({ at, phase, value, awarded }); ranks.push(order); gaps.push(value.map(v => Math.min(500, (best - v) * px)));
   }
   // Averaging twice makes overtakes start and stop gently.
-  const span = plain ? 11 : 8, average = rows => rows.map((_, f) => players.map((_, p) => { let sum = 0; for (let k = 0; k < span; k++) sum += rows[Math.max(0, f - k)][p]; return sum / span; }));
+  const span = Math.round((plain ? 11 : 8) / SPEED), average = rows => rows.map((_, f) => players.map((_, p) => { let sum = 0; for (let k = 0; k < span; k++) sum += rows[Math.max(0, f - k)][p]; return sum / span; }));
   const place = average(average(ranks)), gap = average(gaps);
   // Who wears the crown. Very short leads don't count, so it doesn't flicker.
   const reigns = [];
-  for (let f = Math.ceil((INTRO + 0.5) * FPS); f < frames; f++) { const p = place[f].indexOf(Math.min(...place[f])); if (!reigns.length || reigns.at(-1).p !== p) reigns.push({ p, from: f }); }
-  for (let k = reigns.length - 2; k > 0; k--) if (reigns[k + 1].from - reigns[k].from < 18) reigns.splice(k, 1);
+  for (let f = Math.ceil((INTRO + 0.5) * TICKS); f < frames; f++) { const p = place[f].indexOf(Math.min(...place[f])); if (!reigns.length || reigns.at(-1).p !== p) reigns.push({ p, from: f }); }
+  for (let k = reigns.length - 2; k > 0; k--) if (reigns[k + 1].from - reigns[k].from < 0.6 * TICKS) reigns.splice(k, 1);
   for (let k = reigns.length - 1; k > 0; k--) if (reigns[k].p === reigns[k - 1].p) reigns.splice(k, 1);
-  const when = games.map((_, k) => { const f = state.findIndex(s => !s.phase.table && s.at >= k + 0.5); return (f < 0 ? frames : f) / FPS; });
+  const when = games.map((_, k) => { const f = state.findIndex(s => !s.phase.table && s.at >= k + 0.5); return (f < 0 ? frames : f) / TICKS; });
   return { weeks, phases, state, place, gap, reigns, final, end, rank, when, bin: weeks ? 1 : Math.max(1, Math.ceil(n / ((finish - INTRO) * 2.6))), frames, finish, wipeAt, podiumAt };
 }
 let measure = "points", model = build(measure), FRAMES = model.frames, TOTAL = FRAMES / FPS;
@@ -411,7 +413,7 @@ function track(f, t) {
   const pack = players.length - LANES, slot = Math.min(92, 1140 / Math.max(1, pack)), x0 = W / 2 - slot * (pack - 1) / 2;
   if (pack > 0) { g.globalAlpha = 0.9 * shrink; g.fillStyle = INK; g.fillRect(0, FLOOR, W, H - FLOOR); g.globalAlpha = 1; }
   const spots = players.map((_, p) => {
-    const spot = place[f][p], before = place[Math.max(0, f - 9)][p], sink = smooth(spot - LANES + 1);
+    const spot = place[f][p], before = place[Math.max(0, f - Math.round(0.3 * TICKS))][p], sink = smooth(spot - LANES + 1);
     const push = clamp((before - spot) * 1.1, -1, 1), beat = t * 13 + p * 1.7, hop = running ? Math.abs(Math.cos(beat)) : Math.max(0, Math.sin(t * 5 + p * 2)) * 0.8;
     const x = Math.max(430, lead - gap[f][p]), laneY = TOP + spot * LANE + LANE / 2 - 8;
     const front = Math.ceil(players.length / 2), back = p >= front, many = back ? players.length - front : front, wide = Math.min(116, 1120 / front), meet = smooth((t - 1.75 - noise(p, 6.3) * 0.25) / 0.7);
@@ -482,7 +484,7 @@ function track(f, t) {
   // The crown leaps from the old leader to the new one.
   const now = reigns.findLastIndex(x => x.from <= f);
   if (now >= 0) {
-    const [x, y] = where(reigns[now].p), age = (f - reigns[now].from) / 20, k = smooth(age);
+    const [x, y] = where(reigns[now].p), age = (f - reigns[now].from) / (TICKS * 2 / 3), k = smooth(age);
     const [ox, oy] = now ? where(reigns[now - 1].p) : [x, -80], arc = now ? Math.sin(k * Math.PI) * 60 : 0;
     crown(mix(ox, x, k), mix(oy, y, k) - 8 - arc, 0.8, age < 1 ? k * Math.PI * 2 : Math.sin(t * 6) * 0.07);
   }
@@ -565,7 +567,7 @@ function wipe(t) {        // Wordle tiles close over the race and open on the po
   }
 }
 function draw(f) {
-  f = clamp(Math.round(f), 0, FRAMES - 1); const t = f / FPS;
+  f = clamp(Math.round(f), 0, FRAMES - 1); const t = f / TICKS;
   g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
   if (t < model.podiumAt) track(f, t); else podium(t);
   g.globalAlpha = 1; wipe(t); g.globalAlpha = 1;
