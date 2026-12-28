@@ -499,13 +499,12 @@ def summary_days(messages, own, local_zone=None):
     return chosen
 
 
-def tally(data, config, local_zone=None):
-    """Merge duplicate posts and work out who won each day.
+def read_results(data, config):
+    """Put names to everyone and sort the results by where they came from.
 
-    People's own posts count for the puzzle number in them, whenever they were posted. If someone
-    posts a puzzle twice, the first post counts.
-
-    Returns the games, days with clashing summaries, and the user id behind each name.
+    Returns people's own posts as {(puzzle, name): guesses}, the app's summaries as
+    [(id, channel, streak, {name: guesses})], and the user id behind each name. If someone posts a
+    puzzle twice, the first post counts.
     """
     people = data["people"]
 
@@ -543,7 +542,16 @@ def tally(data, config, local_zone=None):
     summaries = [(message_id, message.get("channel"), message.get("streak"),
                   {player_name(player): guesses for _, player, guesses in message["results"]})
                  for message_id, message in newest_first if message["kind"] == "summary"]
+    return own, summaries, ids
 
+
+def tally(data, config, local_zone=None):
+    """Merge duplicate posts and work out who won each day.
+
+    People's own posts count for the puzzle number in them, whenever they were posted.
+    Returns the games, days with clashing summaries, and the user id behind each name.
+    """
+    own, summaries, ids = read_results(data, config)
     days, clashes, unsure = defaultdict(dict), set(), set()
     for message_id, (puzzle, sure) in summary_days(summaries, own, local_zone).items():
         scores = next(s[3] for s in summaries if s[0] == message_id)
@@ -780,13 +788,9 @@ def demo_pictures():
 def show_days(data, config):
     """List every app summary with the day it was counted for and the evidence, without names."""
     games = {game["puzzle"]: game for game in tally(data, config)[0]}
-    shares = [m for m in data["messages"].values() if m["kind"] == "share"]
-    own = {(puzzle, player): guesses for m in shares for puzzle, player, guesses in m["results"]}
-    summaries = [(i, m.get("channel"), m.get("streak"),
-                  {player: guesses for _, player, guesses in m["results"]})
-                 for i, m in data["messages"].items() if m["kind"] == "summary"]
+    own, summaries, _ = read_results(data, config)
     chosen = summary_days(summaries, own)
-    print(f"\n{len(shares)} own posts, each counted for the puzzle number in it.\n"
+    print(f"\n{len(own)} results from own posts, each counted for the puzzle number in it.\n"
           f"{len(summaries)} app summaries:\n{'posted':18}{'streak':>7}  counted for      "
           "own posts of that day that agree / disagree")
     for message_id, _, streak, scores in sorted(summaries, key=lambda item: int(item[0])):
