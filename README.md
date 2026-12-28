@@ -6,6 +6,9 @@ posted, counts who won each day, and makes an animated bar race you can save as 
 It understands scores shared as text (`Wordle 1,234 3/6`) and the daily results posted by
 Discord's Wordle app. The bot only reads messages. It never posts.
 
+**Status:** new. It has been tested on made-up messages, but not yet checked against real posts from
+Discord's Wordle app, so counts may be off until that is done.
+
 To see the animation with made-up players, download `demo.html` and open it.
 
 ## Setup
