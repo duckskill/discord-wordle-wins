@@ -44,6 +44,9 @@ M=lambda k,*rs:{"kind":k,"results":[list(x) for x in rs]}
 late={"people":{},"messages":{"1":M("share",(10,"@a",7)),"2":M("share",(11,"@a",5)),"3":M("summary",(11,"@a",7),(11,"@b",2)),"4":M("summary",(11,"@a",5),(11,"@b",4))}}
 lg,lc,_=w.tally(late,w.DEFAULT_CONFIG)
 assert [(x["puzzle"],x["scores"]) for x in lg]==[(10,{"a":7,"b":2}),(11,{"a":5,"b":4})] and not lc
+# but not when nothing contradicts its usual day
+calm={"people":{},"messages":{"1":M("share",(10,"@a",4),(10,"@b",3)),"2":M("share",(11,"@a",4)),"3":M("summary",(11,"@a",4),(11,"@b",3))}}
+assert [x["puzzle"] for x in w.tally(calm,w.DEFAULT_CONFIG)[0]]==[10,11] and w.tally(calm,w.DEFAULT_CONFIG)[0][1]["scores"]=={"a":4,"b":3}
 # points, months, ties
 G=lambda date,**s:{"date":date,"puzzle":1,"scores":s,"winners":[]}
 gs=[G("2026-11-30",a=1,b=7),G("2026-12-01",a=6,b=3),G("2026-12-02",a=3)]
