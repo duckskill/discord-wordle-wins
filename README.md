@@ -8,8 +8,8 @@ It understands scores shared as text (`Wordle 1,234 3/6`) and the daily results 
 Discord's Wordle app.
 
 - `wordle.py` reads the scores and builds the animation. It never posts.
-- `bot.py` is optional. While it runs, it answers `/leaderboard` and `/alltime` in Discord, and
-  posts the winner after each month ends.
+- `bot.py` is optional. While it runs, it answers `/leaderboard` and `/alltime` in Discord with the
+  leaderboard and the animation, and posts the winner after each month ends.
 
 **Status:** checked against one server's real results. The Wordle app's daily posts are read as covering
 the day before they appear, so a day can occasionally be off by one. People's own posts are used to
@@ -19,14 +19,14 @@ To see the animation with made-up players, download `demo.html` and open it.
 
 ## Setup
 
-You need Python 3.9 or newer. Only the bot needs anything else (discord.py).
+You need Python 3.9 or newer. Only the bot and its videos need anything else.
 
 1. Create an application in the [Discord developer portal](https://discord.com/developers/applications).
 2. On its **Bot** page, turn on **Message Content Intent** and save.
 3. Press **Reset Token** and copy the token. Treat it like a password.
 4. Run `python wordle.py`, or double-click `Update Wordle.bat` on Windows, and paste the token.
 5. Someone with **Manage Server** opens the invite link it prints. The bot asks only to view
-   channels, read message history and send messages.
+   channels, read message history, send messages and attach files.
 6. Run it again and pick the channels to read.
 
 The first scan of a busy channel can take a while. If it stops, run it again and it carries on.
@@ -50,10 +50,22 @@ Finish the setup above first. Then double-click `Start Wordle Bot.bat` on Window
     python -m pip install -r requirements.txt
     python bot.py
 
-Leave it running. The commands only answer while it is, and `/leaderboard` can also show an earlier
-month. The monthly winner is posted at noon on the 1st, or when the bot is next started. It goes
-to the first chosen channel with "wordle" in its name. To change that, set `monthly_channel_id` in
-`config.json`. The bot needs **Send Messages** there.
+The commands only answer while the bot is running. On Windows, `Run Bot in Background.bat` runs it
+without a window and starts it whenever you sign in. `Stop Bot.bat` turns that off, and
+`bot_log.txt` shows what it has been doing.
+
+| Command | Answer |
+|---|---|
+| `/leaderboard` | This month, or an earlier one you pick |
+| `/alltime` | Everything so far, with the monthly winners |
+
+Each answer is a picture of the full leaderboard, then a video of the race that plays in the chat.
+At noon on the 1st, or when the bot is next started, it posts both for the month that ended. They
+go to the first chosen channel with "wordle" in its name. To change that, set `monthly_channel_id`
+in `config.json`. The bot needs **Send Messages** and **Attach Files** there.
+
+The videos are made on your computer with Edge or Chrome, without opening a window. To make them
+yourself, run `python render.py`.
 
 ## Scoring
 

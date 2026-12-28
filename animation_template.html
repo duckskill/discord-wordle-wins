@@ -55,16 +55,17 @@
 </main>
 <script>
 const DATA = /*DATA*/null;
-const { games, months, pictures, demo } = DATA;
+const { games, months, pictures, title, crown, oneMonth, demo } = DATA;
 const HUES = ["#338ced","#e76624","#00a888","#d28e05","#e24d8b","#0aac23","#9887ef","#eb6263"];
 const INK = "#efefef", MUTED = "#9c9c9c", FONT = '"Segoe UI",system-ui,sans-serif';
 const $ = id => document.getElementById(id);
-const canvas = $("stage"), g = canvas.getContext("2d");
+const canvas = $("stage");
+let g = canvas.getContext("2d");
 const players = [...new Set(games.flatMap(d => Object.keys(d.scores)))];
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = x => 1 - Math.pow(1 - clamp(x), 3);
-const INTRO = 1.6, OUTRO = 8, RACE = clamp(games.length * 0.18, 14, 60), TOTAL = INTRO + RACE + OUTRO;
-const SHOWN = Math.min(10, players.length);
+const INTRO = 1.6, OUTRO = 8, RACE = clamp(games.length * 0.18, 14, 45), TOTAL = INTRO + RACE + OUTRO;
+const SHOWN = Math.min(8, players.length);
 
 function build(measure) {
   const scored = (d, p) => !(p in d.scores) ? 0 : measure === "points" ? 7 - d.scores[p]
@@ -89,9 +90,11 @@ const monthName = m => new Date(m + "-01T12:00:00").toLocaleDateString(undefined
 
 function text(s, x, y, size, { weight = 400, fill = INK, align = "left", max } = {}) {
   g.font = `${weight} ${size}px ${FONT}`; g.fillStyle = fill; g.textAlign = align; g.textBaseline = "middle";
-  if (max && g.measureText(s).width > max) {
+  const wide = max ? g.measureText(s).width : 0;
+  if (wide > max) g.font = `${weight} ${size * Math.max(0.7, max / wide)}px ${FONT}`;      // shrink a little before cutting
+  if (max && g.measureText(s).width > max + 1) {
     let c = Array.from(s);
-    while (c.length > 1 && g.measureText(c.join("") + "…").width > max) c.pop();
+    while (c.length > 1 && g.measureText(c.join("") + "…").width > max + 1) c.pop();
     s = c.join("") + "…";
   }
   g.fillText(s, x, y);
@@ -126,7 +129,7 @@ function face(p, x, y, r, { tilt = 0, squash = 0, crown = 0 } = {}) {
     text(Array.from(players[p])[0].toUpperCase(), 0, r * 0.06, r, { weight: 700, align: "center" });
   }
   g.restore();
-  g.lineWidth = Math.max(3, r * 0.1); g.strokeStyle = colour[p]; g.stroke();
+  g.lineWidth = Math.max(4, r * 0.12); g.strokeStyle = colour[p]; g.stroke();
   if (crown > 0) {
     g.globalAlpha *= clamp(crown * 3); g.translate(0, -r * 1.02 - (1 - ease(crown)) * r * 2.5); g.scale(r / 34, r / 34);
     g.beginPath(); g.moveTo(-24, 6); g.lineTo(-28, -20); g.lineTo(-12, -7); g.lineTo(0, -28); g.lineTo(12, -7); g.lineTo(28, -20); g.lineTo(24, 6); g.closePath();
@@ -168,23 +171,24 @@ function draw(t) {
     }
     return sum / 12;
   };
-  text({ points: "Wordle points", wins: "Wordle days won", solved: "Wordle puzzles solved" }[measure], 48, 52, 32, { weight: 600 });
+  text({ points: "Wordle points", wins: "Wordle days won", solved: "Wordle puzzles solved" }[measure], 40, 54, 44, { weight: 700 });
   const day = new Date(games[i].date + "T12:00:00");
-  text(day.toLocaleDateString(undefined, { month: "long", year: "numeric" }), 1232, 46, 30, { weight: 600, align: "right" });
-  text("Wordle " + games[i].puzzle.toLocaleString(), 1232, 80, 19, { fill: MUTED, align: "right" });
+  text(day.toLocaleDateString(undefined, oneMonth ? { month: "long", day: "numeric" } : { month: "long", year: "numeric" }), 1240, 54, 44, { weight: 700, align: "right" });
 
-  const top = 124, step = Math.min(92, 572 / SHOWN), h = step * 0.5, r = step * 0.42;
+  const top = 118, step = Math.min(100, 590 / SHOWN), h = step * 0.54, r = step * 0.43;
   const peak = Math.max(4, ...players.map((_, p) => value(p)));
   const racing = t > INTRO && t < INTRO + RACE, ago = perSecond * 0.35;
   const rows = players.map((_, p) => ({ p, y: place(p, at), rise: place(p, at - ago) - place(p, at) }));
   const leader = rows.reduce((a, b) => b.y < a.y ? b : a).p;
-  g.save(); g.beginPath(); g.rect(0, 96, 1280, 28 + step * SHOWN); g.clip();
+  g.save(); g.beginPath(); g.rect(0, 92, 1280, 26 + step * SHOWN); g.clip();
   rows.sort((a, b) => a.rise - b.rise);       // whoever is overtaking goes on top
   for (const { p, y: spot, rise } of rows) {
     const y = top + spot * step + step / 2; if (spot > SHOWN) continue;
-    const w = Math.max(3, value(p) / peak * 780) * ease(t / INTRO), size = Math.min(24, step * 0.32), x = 236 + w;
-    text(players[p], 212, y, size, { align: "right", max: 172 });
-    g.fillStyle = colour[p]; g.beginPath(); g.roundRect(228, y - h / 2, w + 8, h, [0, 4, 4, 0]); g.fill();
+    const w = Math.max(3, value(p) / peak * 730) * ease(t / INTRO), size = 34, x = 304 + w;
+    g.globalAlpha = 0.045; g.fillStyle = INK; g.beginPath(); g.roundRect(296, y - h / 2, 944, h, 8); g.fill(); g.globalAlpha = 1;
+    text(players[p], 280, y, size, { align: "right", weight: 600, max: 246 });
+    const sheen = g.createLinearGradient(296, 0, x, 0); sheen.addColorStop(0, colour[p] + "88"); sheen.addColorStop(1, colour[p]);
+    g.fillStyle = sheen; g.beginPath(); g.roundRect(296, y - h / 2, w + 8, h, 8); g.fill();
     const push = clamp(rise * 1.2, -1, 1), beat = t * 7 + p * 1.7, hop = racing ? Math.abs(Math.sin(beat)) : 0;
     if (push > 0.15) for (let k = 0; k < 3; k++) {
       g.globalAlpha = push * 0.7; g.strokeStyle = INK; g.lineWidth = 3; g.lineCap = "round"; g.beginPath();
@@ -192,13 +196,13 @@ function draw(t) {
     }
     const size2 = r * (1 + Math.max(0, push) * 0.25);
     face(p, x, y - hop * r * 0.22, size2, { tilt: racing ? Math.sin(beat) * 0.1 + push * 0.22 : 0, squash: racing ? (0.5 - hop) * 0.1 : 0, crown: p === leader && value(p) > 0 && t > INTRO ? 1 : 0 });
-    text(Math.floor(value(p) + 1e-6).toLocaleString(), x + size2 + 12, y, size, { weight: 600 });
+    text(Math.floor(value(p) + 1e-6).toLocaleString(), x + size2 + 14, y, size, { weight: 700 });
     // A solve in one or two guesses pops up over the racer.
     for (let k = Math.max(0, Math.ceil(at - perSecond * 0.9)); k <= i && racing; k++) {
       const score = games[k].scores[players[p]], age = (at - k) / perSecond / 0.9; if (!(score <= 2)) continue;
-      g.save(); g.globalAlpha = clamp((1 - age) * 3); g.translate(x + size2 + 100, y - age * 16); g.scale(ease(age * 5), ease(age * 5));
-      g.fillStyle = "#3f7a3a"; g.beginPath(); g.roundRect(-34, -15, 68, 30, 4); g.fill();
-      text(`in ${score}!`, 0, 1, 19, { weight: 700, align: "center" }); g.restore(); break;
+      g.save(); g.globalAlpha = clamp((1 - age) * 3); g.translate(x + size2 + 132, y - age * 16); g.scale(ease(age * 5), ease(age * 5));
+      g.fillStyle = "#3f7a3a"; g.beginPath(); g.roundRect(-42, -20, 84, 40, 6); g.fill();
+      text(`in ${score}!`, 0, 1, 27, { weight: 700, align: "center" }); g.restore(); break;
     }
   }
   g.restore();
@@ -209,12 +213,12 @@ function draw(t) {
     const next = games.findIndex(d => d.date.slice(0, 7) > games[first].date.slice(0, 7));
     const stay = Math.min(2.6, ((next < 0 ? n : next) - first) / perSecond), age = (at - first) / perSecond; if (age > stay) continue;
     const slide = Math.min(ease(age * 3), ease((stay - age) * 4)), p = players.indexOf(m.winners[0]);
-    g.save(); g.translate(1280 - 452 * slide, 566);
-    g.fillStyle = "#2b2b2d"; g.beginPath(); g.roundRect(0, 0, 420, 116, 8); g.fill();
-    face(p, 66, 64, 36, { tilt: Math.sin(age * 9) * 0.12, crown: clamp(age * 1.6) });
-    text(monthName(m.month).split(" ")[0] + " winner", 122, 32, 19, { fill: "#c4c4c4" });
-    text(m.winners.join(" & "), 122, 62, 27, { weight: 700, max: 280 });
-    text(m.points.toLocaleString() + " points", 122, 92, 19); g.restore();
+    g.save(); g.translate(1280 - 592 * slide, 548);
+    g.fillStyle = "#2b2b2d"; g.beginPath(); g.roundRect(0, 0, 560, 148, 12); g.fill();
+    face(p, 88, 84, 48, { tilt: Math.sin(age * 9) * 0.12, crown: clamp(age * 1.6) });
+    text(monthName(m.month).split(" ")[0] + " winner", 164, 40, 28, { fill: "#c4c4c4" });
+    text(m.winners.join(" & "), 164, 78, 38, { weight: 700, max: 376 });
+    text(m.points.toLocaleString() + " points", 164, 116, 28); g.restore();
   }
 
   const show = t - INTRO - RACE - 0.5;
@@ -222,24 +226,73 @@ function draw(t) {
     g.globalAlpha = 0.93 * clamp(show * 2); g.fillStyle = "#121213"; g.fillRect(0, 0, 1280, 720); g.globalAlpha = 1;
     const best = totals[n][final[0]], unit = v => `${v.toLocaleString()} ${measure === "points" ? "points" : measure === "wins" ? (v === 1 ? "day won" : "days won") : "solved"}`;
     if (show > 2.4) confetti(show - 2.4, 110);
-    [[2, 900, 176, 0.3, 58], [1, 380, 226, 1, 66], [0, 640, 296, 1.8, 82]].forEach(([seat, x, tall, wait, size]) => {
+    [[2, 960, 178, 0.3, 64], [1, 320, 222, 1, 74], [0, 640, 280, 1.8, 90]].forEach(([seat, x, tall, wait, size]) => {
       const p = final[seat]; if (p === undefined || show < wait) return;
       const age = show - wait, up = ease(age * 1.6), y = 720 - tall * up, rank = 1 + final.filter(q => totals[n][q] > totals[n][p]).length;
-      g.fillStyle = colour[p]; g.beginPath(); g.roundRect(x - 122, y, 244, tall + 10, [6, 6, 0, 0]); g.fill();
-      g.fillStyle = "#191919"; g.beginPath(); g.roundRect(x - 114, y + 8, 228, tall + 10, [4, 4, 0, 0]); g.fill();
-      text(String(rank), x, y + 42, 42, { weight: 700, align: "center" });
-      text(players[p], x, y + 88, 25, { weight: 600, align: "center", max: 208 });
-      text(unit(totals[n][p]), x, y + 122, 20, { align: "center", fill: "#c4c4c4" });
+      g.fillStyle = colour[p]; g.beginPath(); g.roundRect(x - 152, y, 304, tall + 10, [10, 10, 0, 0]); g.fill();
+      g.fillStyle = "#191919"; g.beginPath(); g.roundRect(x - 144, y + 8, 288, tall + 10, [6, 6, 0, 0]); g.fill();
+      text(String(rank), x, y + 46, 50, { weight: 700, align: "center" });
+      text(players[p], x, y + 98, 36, { weight: 700, align: "center", max: 268 });
+      text(unit(totals[n][p]), x, y + 142, 30, { align: "center", fill: "#c4c4c4" });
       const bounce = Math.abs(Math.sin(age * 5)) * 34 / (1 + age * 1.2) + (seat ? 0 : Math.abs(Math.sin(age * 3)) * 8);
       face(p, x, y - size - 4 - bounce, size, { tilt: Math.sin(age * 4) * 0.08, crown: rank === 1 ? clamp((age - 0.6) * 1.5) : 0 });
     });
     const champs = final.filter(p => totals[n][p] === best), word = champs.map(p => players[p]).join(" & "), length = Array.from(word).length;
     if (show > 2.2) {
-      if (length <= 16) tiles(word, 640, 84, Math.min(76, 1100 / (length * 1.1)), (show - 2.2) / 1.6, "#538d4e");
-      else { g.globalAlpha = clamp(show - 2.2); text(word, 640, 84, 48, { weight: 700, align: "center", max: 1160 }); g.globalAlpha = 1; }
+      if (length <= 16) tiles(word, 640, 62, Math.min(76, 1100 / (length * 1.1)), (show - 2.2) / 1.6, "#538d4e");
+      else { g.globalAlpha = clamp(show - 2.2); text(word, 640, 62, 54, { weight: 700, align: "center", max: 1160 }); g.globalAlpha = 1; }
+      if (measure === "points") { g.globalAlpha = clamp((show - 3.2) * 2); text(crown, 640, 132, 34, { weight: 600, align: "center" }); g.globalAlpha = 1; }
     }
   }
-  if (demo) text("SAMPLE DATA, not real scores", 48, 84, 17, { fill: "#c4c4c4" });
+  if (demo) text("SAMPLE DATA, not real scores", 40, 92, 20, { fill: "#c4c4c4" });
+}
+
+// The leaderboard picture: everyone's points, shaped to stay readable inside a chat.
+const board = document.createElement("canvas");
+const FIRST = 27, OTHER = 36;
+const boardPages = () => 1 + Math.ceil(Math.max(0, players.length - FIRST) / OTHER);
+function drawBoard(page = 0) {
+  const { totals, final } = build("points"), all = totals.at(-1), stage = g;
+  const rows = page ? final.slice(FIRST + (page - 1) * OTHER, FIRST + page * OTHER) : final.slice(3, FIRST);
+  const half = Math.ceil(rows.length / 2), line = 74, head = 124, cards = page ? 0 : 306, chips = !page && months.length ? 184 : 0;
+  board.width = 1200; board.height = head + cards + half * line + chips + 32;
+  g = board.getContext("2d"); g.fillStyle = "#191919"; g.fillRect(0, 0, 1200, board.height);
+  for (let k = 0; k < 14; k++) {
+    const size = 50 + noise(k, 5.3) * 60;
+    g.save(); g.translate(noise(k, 17.3) * 1200, noise(k, 2.7) * board.height); g.rotate(noise(k, 8.8) - 0.5);
+    g.globalAlpha = 0.09; g.fillStyle = TILES[k % 3]; g.fillRect(-size / 2, -size / 2, size, size); g.restore();
+  }
+  [..."WORDLE"].forEach((ch, i) => { g.fillStyle = TILES[[0, 1, 0, 0, 2, 0][i]]; g.fillRect(40 + i * 70, 32, 62, 62); text(ch, 71 + i * 70, 65, 40, { weight: 700, align: "center" }); });
+  text(title + (demo ? " (sample)" : ""), 1160, 65, 52, { weight: 700, align: "right", max: 660 });
+  const rank = p => 1 + final.filter(q => all[q] > all[p]).length;
+  if (!page) [[1, 40, 24], [0, 420, 0], [2, 800, 40]].forEach(([seat, x, drop]) => {
+    const p = final[seat]; if (p === undefined) return;
+    g.fillStyle = colour[p]; g.beginPath(); g.roundRect(x, head + 64 + drop, 360, 222 - drop, 14); g.fill();
+    g.fillStyle = "#222224"; g.beginPath(); g.roundRect(x + 5, head + 69 + drop, 350, 212 - drop, 10); g.fill();
+    face(p, x + 84, head + 84 + drop, seat ? 56 : 62, { crown: rank(p) === 1 && all[p] ? 1 : 0 });
+    g.fillStyle = "#222224"; g.beginPath(); g.arc(x + 134, head + 122 + drop, 25, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 5; g.strokeStyle = colour[p]; g.stroke();
+    text(String(rank(p)), x + 134, head + 124 + drop, 32, { weight: 700, align: "center" });
+    text(all[p].toLocaleString(), x + 334, head + 116 + drop, 66, { weight: 700, align: "right" });
+    text(players[p], x + 24, head + 236 + drop * 0.35, 44, { weight: 700, max: 312 });
+  });
+  rows.forEach((p, k) => {
+    const x = 40 + Math.floor(k / half) * 580, y = head + cards + (k % half) * line + line / 2;
+    if (k % half % 2 === 0) { g.globalAlpha = 0.05; g.fillStyle = INK; g.beginPath(); g.roundRect(x, y - line / 2, 540, line, 10); g.fill(); g.globalAlpha = 1; }
+    text(String(rank(p)), x + 56, y + 1, 36, { fill: "#c4c4c4", align: "right" });
+    face(p, x + 104, y, 28);
+    text(players[p], x + 148, y + 1, 40, { weight: 600, max: 280 });
+    text(all[p].toLocaleString(), x + 524, y + 1, 40, { weight: 700, align: "right" });
+  });
+  if (chips) text("Monthly winners", 40, board.height - 156, 34, { weight: 600 });
+  if (chips) months.slice(-5).forEach((m, k) => {
+    const x = 40 + k * 226, y = board.height - 84, p = players.indexOf(m.winners[0]);
+    face(p, x + 38, y + 10, 34, { crown: 1 });
+    text(monthName(m.month).slice(0, 3), x + 88, y - 4, 32, { fill: "#c4c4c4" });
+    text(m.points.toLocaleString(), x + 88, y + 32, 34, { weight: 700 });
+  });
+  g = stage;
+  return board.toDataURL("image/png");
 }
 
 let now = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches, previous = null, recorder = null;
@@ -265,7 +318,7 @@ $("record").onclick = () => {
     const link = document.createElement("a"), url = URL.createObjectURL(new Blob(chunks, { type }));
     link.href = url; link.download = "wordle-wins." + (type.includes("mp4") ? "mp4" : "webm"); link.click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    locked.forEach(x => x.disabled = false); $("note").textContent = "Video saved.";
+    locked.forEach(x => x.disabled = false); $("note").textContent = type.includes("mp4") ? "Video saved." : "Video saved as WebM, which may not play on iPhones. Chrome and Edge save MP4.";
   };
   locked.forEach(x => x.disabled = true);
   $("note").textContent = `Recording. Keep this tab open for ${Math.ceil(TOTAL)} seconds.`;

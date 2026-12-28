@@ -1,7 +1,7 @@
 """Checks the bot's messages and monthly post without connecting. Run: python tests/test_bot.py"""
 import asyncio, datetime as dt, pathlib, sys, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-import bot, wordle
+import bot, render, wordle
 from types import SimpleNamespace as NS
 G = lambda date, **s: {"date": date, "puzzle": 1, "scores": s, "winners": []}
 games = [G("2026-11-30", a_b=1, c=7), G("2026-12-01", a_b=2, c=2)]
@@ -22,7 +22,10 @@ async def flow():
     assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime"}
     bot.STATE_FILE = pathlib.Path(tempfile.mkdtemp()) / "state.json"
     sent, fresh = [], True
-    async def send(text): sent.append(text)
+    edits = []
+    async def edit(content): edits.append(content)
+    async def send(text=None, files=None, file=None): sent.append(text or file.filename); return NS(edit=edit)
+    bot.render = NS(Failed=render.Failed, boards=lambda html: [b"png"], video=lambda html: __file__)
     async def update(): client.games = games; return fresh
     client.get_channel, client.update = lambda _: NS(send=send), update
     now = at(2026, 12, 28, 10)
@@ -32,6 +35,11 @@ async def flow():
     await client.check.coro(client); assert not sent             # waits for fresh results
     fresh = True
     await client.check.coro(client); await client.check.coro(client)
-    assert len(sent) == 1 and "December 2026" in sent[0]         # posted once
+    assert len(sent) == 2 and "December 2026" in sent[0] and sent[1] == "wordle-2026-12.mp4"   # posted once
+    assert edits == [sent[0].split("\n")[0]]                     # "on its way" is gone
+    def broken(html): raise render.Failed("no browser")
+    bot.render.boards = broken; sent.clear()
+    await client.show(send, "2026-12", "the text")
+    assert sent == ["the text"]                                  # falls back to text
 asyncio.run(flow())
 print("ok")

@@ -6,11 +6,16 @@ data.json
 data.tmp
 bot_state.json
 bot_state.tmp
-wordle.lock
+*.lock
+bot_log.txt
+bot_stop
 config.tmp
 wordle_wins.html
-wordle_wins.csv
+wordle_wins.*
+renders/
 
 demo.csv
+demo.mp4
+demo.png
 __pycache__/
 .venv/

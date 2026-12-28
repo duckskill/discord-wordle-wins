@@ -33,7 +33,8 @@ DATA_FILE = HERE / "data.json"
 PICTURES = HERE / "avatars"              # downloaded profile pictures
 API = "https://discord.com/api/v10"
 CDN = "https://cdn.discordapp.com/"
-INVITE_PERMISSIONS = 1024 + 65536 + 2048  # View Channels, Read Message History, Send Messages
+# View Channels, Read Message History, Send Messages, Attach Files
+INVITE_PERMISSIONS = 1024 + 65536 + 2048 + 32768
 DISCORD_EPOCH_MS = 1420070400000
 WORDLE_DAY_ZERO = dt.date(2021, 6, 19)
 
@@ -60,11 +61,22 @@ class Busy(Stop):
     """Another window or the bot is updating the saved results."""
 
 
+class Offline(Stop):
+    """Discord can't be reached for now."""
+
+
 class OneAtATime:
-    """Keeps two programs from updating data.json together. The system frees it after a crash."""
+    """Keeps two programs from doing the same job at once, by default updating data.json.
+
+    The system frees the lock if a program crashes.
+    """
+
+    def __init__(self, name="wordle.lock", busy="Another Wordle window or the bot is updating "
+                 "right now. Try again when it's done."):
+        self.name, self.busy = name, busy
 
     def __enter__(self):
-        self.file = open(HERE / "wordle.lock", "a+")
+        self.file = open(HERE / self.name, "a+")
         try:
             if sys.platform == "win32":
                 import msvcrt
@@ -75,8 +87,7 @@ class OneAtATime:
                 fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self.file.close()
-            raise Busy("Another Wordle window or the bot is updating right now. Try again when "
-                       "it's done.")
+            raise Busy(self.busy)
         return self
 
     def __exit__(self, *_):
@@ -117,7 +128,7 @@ class Discord:
                     raise
             except (urllib.error.URLError, TimeoutError, ConnectionError):
                 time.sleep(2 ** min(attempt, 5))
-        raise Stop("Discord is not answering right now. Progress is saved, so just run this again.")
+        raise Offline("Discord is not answering right now. Progress is saved, so just run this again.")
 
 
 def snowflake(moment):
@@ -521,13 +532,29 @@ def month_winners(games, today=None):
 
 
 def pictures_for(games, data, ids):
-    """Profile pictures for the players most likely to be on screen."""
+    """Everyone's profile pictures."""
     pictures = {}
-    for player, _ in standings(games)[:30]:
+    for player, _ in standings(games):
         image = picture_data(data["people"].get(ids.get(player), {}).get("picture"))
         if image:
             pictures[player] = image
     return pictures
+
+
+def page_html(games, pictures, month=None, demo=False, today=None):
+    """The animation page, for one month or for everything."""
+    current = (today or dt.date.today()).isoformat()[:7]
+    if not month:
+        title, crown = "All time", "All-time leader"
+    else:
+        title = month_name(month)
+        crown = f"{title.split()[0]} winner" if month < current else f"Leading {title.split()[0]} so far"
+    payload = {"games": games, "months": [] if month else month_winners(games, today),
+               "pictures": pictures, "title": title, "crown": crown, "oneMonth": bool(month),
+               "period": {"kind": "month", "month": month, "final": month < current} if month
+               else {"kind": "all", "final": False}, "demo": demo}
+    text = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+    return (HERE / "animation_template.html").read_text("utf-8").replace("/*DATA*/null", text)
 
 
 def write_outputs(games, stem, pictures, demo=False):
@@ -539,12 +566,8 @@ def write_outputs(games, stem, pictures, demo=False):
                 writer.writerow([game["date"], game["puzzle"], player,
                                  "X" if guesses == 7 else guesses, 7 - guesses,
                                  "yes" if player in game["winners"] else ""])
-    payload = json.dumps({"games": games, "months": month_winners(games),
-                          "pictures": pictures, "demo": demo},
-                         ensure_ascii=False).replace("<", "\\u003c")
-    page = (HERE / "animation_template.html").read_text("utf-8").replace("/*DATA*/null", payload)
     target = HERE / f"{stem}.html"
-    target.write_text(page, "utf-8")
+    target.write_text(page_html(games, pictures, demo=demo), "utf-8")
     return target
 
 
