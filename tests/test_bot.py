@@ -5,15 +5,20 @@ import bot, render, wordle
 from types import SimpleNamespace as NS
 G = lambda date, **s: {"date": date, "puzzle": 1, "scores": s, "winners": []}
 games = [G("2026-11-30", a_b=1, c=7), G("2026-12-01", a_b=2, c=2)]
-print(bot.month_message(games, "2026-12"), bot.alltime_message(games, dt.date(2027, 1, 2)), bot.winner_message(games, "2026-12"), sep="\n\n")
-assert "tie for December 2026" in bot.winner_message(games, "2026-12")
+NEW_YEAR = dt.date(2027, 1, 1)
+print(bot.month_message(games, "2026-12", today=dt.date(2026, 12, 5)), bot.alltime_message(games, today=NEW_YEAR), bot.winner_message(games, "2026-12", today=NEW_YEAR), sep="\n\n")
+assert "wins December 2026 with 25 points" in bot.winner_message(games, "2026-12", today=NEW_YEAR)
 assert bot.winner_message(games, "2026-10") is None and "No scores" in bot.month_message(games, "2026-10")
 many = [G("2026-12-01", **{f"player{'x' * 60}{i}": 3 for i in range(80)})]
 assert len(bot.month_message(many, "2026-12")) <= 2000 and len(bot.alltime_message(many)) <= 2000
 at = lambda *a: dt.datetime(*a)
-assert bot.month_to_announce({"announced": "2026-11"}, at(2026, 12, 28)) is None
-assert bot.month_to_announce({"announced": "2026-11"}, at(2027, 1, 1, 9)) is None
-assert bot.month_to_announce({"announced": "2026-11"}, at(2027, 1, 1, 12)) == "2026-12"
+for now, month in ((at(2026, 12, 27, 23), None), (at(2026, 12, 28, 9), None), (at(2026, 12, 28, 12), "2026-12"),
+                   (at(2027, 1, 1, 12), "2026-12"), (at(2027, 1, 31, 23), "2026-12"),
+                   (at(2027, 2, 1, 11), "2026-12"), (at(2027, 2, 1, 12), "2027-01")):
+    assert bot.month_to_announce({"announced": "2026-11"}, now) == month, now
+played = [{"date": "2026-12-27"}]
+assert bot.current_month(played, dt.date(2026, 12, 28)) == "2026-12"       # nobody has played yet
+assert bot.current_month(played + [{"date": "2026-12-28"}], dt.date(2026, 12, 28)) == "2027-01"
 assert bot.month_to_announce({"announced": "2026-12"}, at(2027, 1, 5)) is None
 
 async def flow():

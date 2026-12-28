@@ -49,10 +49,24 @@ calm={"people":{},"messages":{"1":M("share",(10,"@a",4),(10,"@b",3)),"2":M("shar
 assert [x["puzzle"] for x in w.tally(calm,w.DEFAULT_CONFIG)[0]]==[10,11] and w.tally(calm,w.DEFAULT_CONFIG)[0][1]["scores"]=={"a":4,"b":3}
 # points, months, ties
 G=lambda date,**s:{"date":date,"puzzle":1,"scores":s,"winners":[]}
-gs=[G("2026-11-30",a=1,b=7),G("2026-12-01",a=6,b=3),G("2026-12-02",a=3)]
-assert w.month_winners(gs,dt.date(2027,1,1))==[{"month":"2026-11","winners":["a"],"points":6},{"month":"2026-12","winners":["a"],"points":5}]
-assert len(w.month_winners(gs,dt.date(2026,12,28)))==1
-assert w.champions([G("2026-12-01",a=2,b=2)])==(["a","b"],5) and w.champions([G("2026-12-01",a=7)])==([],0)
+assert w.sunday("2026-12-27")==w.sunday("2026-12-21")==dt.date(2026,12,27) and w.sunday("2026-12-28")==dt.date(2027,1,3)
+gs=[G("2026-11-30",a=1,b=7),G("2026-12-06",a=6,b=3,c=3),G("2026-12-07",b=2,a=2,c=5),G("2026-12-21",b=3),G("2026-12-28",c=1)]
+one,two,three,four=w.weeks(gs,today=dt.date(2026,12,28))
+assert [x["month"] for x in (one,two,three,four)]==["2026-12"]*3+["2027-01"] and three["final"] and not four["final"]
+A=lambda x:{r["player"]:(r["points"],r["rank"],r["award"]) for r in x["standings"]}
+assert A(one)=={"a":(7,1,25),"b":(4,2,18),"c":(4,2,18)} and A(two)=={"a":(5,1,25),"b":(5,1,25),"c":(2,3,15)}
+c12=w.championship(gs,"2026-12",today=dt.date(2026,12,28))
+assert [(r["player"],r["points"],r["weeks_won"],r["rank"]) for r in c12["standings"]]==[("b",68,2,1),("a",50,2,2),("c",33,0,3)] and c12["final"] and c12["winners"]==["b"]
+assert not w.championship(gs,"2026-12",today=dt.date(2026,12,27))["final"]
+assert [m["month"] for m in w.month_winners(gs,today=dt.date(2027,1,10))]==["2026-12"]    # January is still going
+assert [(r["player"],r["weeks_won"],r["months_won"]) for r in w.all_time(gs,today=dt.date(2027,1,10))]==[("b",2,1),("a",2,0),("c",1,0)]
+tie=[G("2026-12-06",a=3,b=4),G("2026-12-13",b=3,a=4)]
+assert w.championship(tie,"2026-12",today=dt.date(2027,1,1))["winners"]==["a","b"]                       # shared
+split=w.championship([G("2026-12-06",a=1,b=2),G("2026-12-13",b=2),],"2026-12",[4,2],dt.date(2027,1,1))
+assert split["winners"]==["b"]
+even=w.championship([G("2026-12-06",a=1,b=2),G("2026-12-13",c=1,b=2)],"2026-12",[4,2],dt.date(2027,1,1))
+assert even["winners"]==["a","c"] and [r["rank"] for r in even["standings"]]==[1,1,3]                  # b has 4 too, but won no week
+assert w.championship([G("2026-12-06",a=7)],"2026-12",today=dt.date(2027,1,1))["winners"]==[]
 # only one program at a time
 with w.OneAtATime():
     try:

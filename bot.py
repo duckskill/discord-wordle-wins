@@ -1,7 +1,7 @@
 """The Wordle leaderboard bot. Leave it running and it answers in Discord:
 
-    /leaderboard          this month's points (or pick an earlier month)
-    /alltime              points since the start, and the monthly winners
+    /leaderboard          this month's championship and weekly winners (or an earlier month)
+    /alltime              Wordle points since the start, with weeks and months won
 
 Each answer is a picture of the full leaderboard and a video of the race. After a month ends it
 posts both, with that month's winner, in the Wordle channel. Run wordle.py once first to connect
@@ -41,20 +41,16 @@ def plain(name):
     return discord.utils.escape_markdown(name)
 
 
-def board(games, limit=60):
-    """Ranked lines for a Discord message. Equal points share a rank."""
-    lines, rank, last = [], 0, None
-    rows = wordle.standings(games)
-    for position, (player, row) in enumerate(rows, 1):
-        if row["points"] != last:
-            rank, last = position, row["points"]
-        if position <= limit:
-            points = f"{row['points']:,} point" + ("" if row["points"] == 1 else "s")
-            lines.append(f"{MEDALS.get(rank, f'{rank}.')} **{plain(player)}** {points} "
-                         f"({row['played']} played)")
-    if len(rows) > limit:
-        lines.append(f"and {len(rows) - limit} more")
-    return "\n".join(lines)
+def amount(number, word):
+    return f"{number:,} {word}" + ("" if number == 1 else "s")
+
+
+def lines_for(rows, detail):
+    def place(row):
+        return row["points"] and MEDALS.get(row["rank"]) or f"{row['rank']}."
+
+    return "\n".join(f"{place(row)} **{plain(row['player'])}** "
+                     f"{amount(row['points'], 'point')}{detail(row)}" for row in rows)
 
 
 def fit(text):
@@ -64,45 +60,67 @@ def fit(text):
     return text
 
 
-def month_message(games, month):
-    played = wordle.by_month(games).get(month)
-    title = f"**Wordle leaderboard, {wordle.month_name(month)}**"
-    return fit(f"{title}\n{board(played)}") if played else f"{title}\nNo scores yet."
+def day_name(date):
+    day = dt.date.fromisoformat(date)
+    return f"{day:%b} {day.day}"
 
 
-def alltime_message(games, today=None):
+def season_text(season):
+    """A month's weekly winners and championship standings, with every player."""
+    weekly = [f"{day_name(w['start'])} to {day_name(w['end'])}: "
+              f"{plain(' & '.join(w['winners'])) or 'nobody'}, {w['standings'][0]['points']}"
+              + ("" if w["final"] else " (still going)") for w in season["weeks"]]
+    table = lines_for(season["standings"], lambda row: f", {amount(row['weeks_won'], 'week')} won"
+                      if row["weeks_won"] else "")
+    return "**Weekly winners**\n" + "\n".join(weekly) + "\n\n**Standings**\n" + table
+
+
+def month_message(games, month, awards=None, today=None):
+    title = f"**Wordle championship, {wordle.month_name(month)}**"
+    if month not in wordle.by_month(games):
+        return f"{title}\nNo scores yet."
+    return fit(f"{title}\n{season_text(wordle.championship(games, month, awards, today))}")
+
+
+def alltime_message(games, awards=None, today=None):
     if not games:
         return "No Wordle scores yet."
-    won = wordle.month_winners(games, today)[-12:][::-1]
-    lines = [f"{wordle.month_name(w['month'])}: {plain(' & '.join(w['winners']))}, {w['points']}"
-             for w in won]
-    text = f"**All-time Wordle leaderboard**\n{board(games)}"
-    return fit(text + ("\n\n**Monthly winners**\n" + "\n".join(lines) if lines else ""))
+
+    def detail(row):
+        won = [amount(row[f"{word}s_won"], word) for word in ("week", "month") if row[f"{word}s_won"]]
+        return f", won {' and '.join(won)}" if won else ""
+
+    return fit("**All-time Wordle points**\n" + lines_for(wordle.all_time(games, awards, today), detail))
 
 
-def winner_message(games, month):
-    played = wordle.by_month(games).get(month, [])
-    names, points = wordle.champions(played)
+def winner_message(games, month, awards=None, today=None):
+    season = wordle.championship(games, month, awards, today)
+    names = season["winners"]
     if not names:
         return None
-    verb = "wins" if len(names) == 1 else "tie for"
+    verb = "wins" if len(names) == 1 else "share"
     return fit(f"🏆 **{plain(' & '.join(names))}** {verb} {wordle.month_name(month)} with "
-               f"{points} points!\n{board(played)}")
+               f"{amount(season['points'], 'point')}!\n{season_text(season)}")
 
 
 def month_to_announce(state, now):
     """The month that just ended, if its winner still has to be posted.
 
-    Waits until noon on the 1st, because the last day's results are posted after midnight.
+    A month ends with its last Sunday. This waits until noon on the Monday, because the last day's
+    results are posted after midnight.
     """
-    last = (now.date().replace(day=1) - dt.timedelta(days=1)).isoformat()[:7]
-    if now.day == 1 and now.hour < 12:
-        return None
-    return last if state.get("announced", "") < last else None
+    day = (now - dt.timedelta(hours=12)).date()
+    month = day.isoformat()[:7]
+    if wordle.last_sunday(month) >= day:
+        month = (day.replace(day=1) - dt.timedelta(days=1)).isoformat()[:7]
+    return month if state.get("announced", "") < month else None
 
 
-def month_games(games, month):
-    return wordle.by_month(games).get(month, []) if month else games
+def current_month(games, today=None):
+    """The championship month being played, or the last one with scores until someone plays."""
+    month = wordle.sunday((today or dt.date.today()).isoformat()).isoformat()[:7]
+    played = list(wordle.by_month(games))
+    return month if month in played or not played else played[-1]
 
 
 class WordleBot(discord.Client):
@@ -110,6 +128,7 @@ class WordleBot(discord.Client):
         super().__init__(intents=discord.Intents(guilds=True),
                          allowed_mentions=discord.AllowedMentions.none())
         self.config, self.rest = config, wordle.Discord(token)
+        self.awards = config["week_points"]
         self.server = discord.Object(id=int(config["server_id"]))
         self.tree = app_commands.CommandTree(self)
         self.updating, self.updated_at, self.games = asyncio.Lock(), 0.0, []
@@ -118,16 +137,17 @@ class WordleBot(discord.Client):
 
     def add_commands(self):
         @self.tree.command(name="leaderboard", guild=self.server,
-                           description="Wordle points this month, or in an earlier month")
+                           description="This month's Wordle championship and weekly winners")
         @app_commands.describe(month="Leave empty for this month")
         async def leaderboard(interaction: discord.Interaction, month: str = ""):
             await interaction.response.defer()
             await self.update()
-            month = month or dt.date.today().isoformat()[:7]
+            month = month or current_month(self.games)
             if month in wordle.by_month(self.games):
-                await self.show(interaction.followup.send, month, month_message(self.games, month))
-            elif month == dt.date.today().isoformat()[:7]:
-                await interaction.followup.send(month_message(self.games, month))
+                await self.show(interaction.followup.send, month,
+                                month_message(self.games, month, self.awards))
+            elif not self.games:
+                await interaction.followup.send("No Wordle scores yet.")
             else:
                 await interaction.followup.send("There are no scores for that month. Pick one from "
                                                 "the list.")
@@ -139,21 +159,22 @@ class WordleBot(discord.Client):
                     if typed.casefold() in name.casefold()][:25]
 
         @self.tree.command(name="alltime", guild=self.server,
-                           description="All-time Wordle points and the monthly winners")
+                           description="All-time Wordle points, with weeks and months won")
         async def alltime(interaction: discord.Interaction):
             await interaction.response.defer()
             await self.update()
             if self.games:
-                await self.show(interaction.followup.send, None, alltime_message(self.games))
+                await self.show(interaction.followup.send, None,
+                                alltime_message(self.games, self.awards))
             else:
-                await interaction.followup.send(alltime_message(self.games))
+                await interaction.followup.send(alltime_message(self.games, self.awards))
 
     async def show(self, send, month, words, headline="", posted=None):
         """Send the full leaderboard, then the race once it is ready.
 
         `words` is the leaderboard as text, used if the picture can't be made or sent.
         """
-        html = wordle.page_html(month_games(self.games, month), self.pictures, month)
+        html = wordle.page_html(self.games, self.pictures, month, awards=self.awards)
         name = f"wordle-{month or 'all-time'}"
         try:
             async with self.rendering:
@@ -192,7 +213,7 @@ class WordleBot(discord.Client):
                 games, _, ids = wordle.tally(data, self.config)
                 if games and (found or not self.pictures):
                     self.pictures = wordle.pictures_for(games, data, ids)
-                    wordle.write_outputs(games, "wordle_wins", self.pictures)
+                    wordle.write_outputs(games, "wordle_wins", self.pictures, awards=self.awards)
         except wordle.Busy:             # "Update Wordle" is running, so use what is saved
             data.update(wordle.load(wordle.DATA_FILE, {}))
             games, fresh = wordle.tally(data, self.config)[0], False
@@ -235,6 +256,8 @@ class WordleBot(discord.Client):
             if missing:
                 print(f"In #{channel.name} it is missing {' and '.join(missing)}. Ask an admin to "
                       "allow that, or monthly winners won't be posted properly.")
+            elif not self.config["monthly_posts"]:
+                print("Monthly winners won't be posted, because monthly_posts is off in config.json.")
             else:
                 print(f"Monthly winners will be posted in #{channel.name}.")
         if not self.check.is_running():
@@ -246,13 +269,14 @@ class WordleBot(discord.Client):
         state = wordle.load(STATE_FILE, {})
         now = dt.datetime.now()
         if not state:       # first start: only announce months that end from now on
-            last = (now.date().replace(day=1) - dt.timedelta(days=1)).isoformat()[:7]
-            wordle.save(STATE_FILE, {"announced": last})
+            wordle.save(STATE_FILE, {"announced": month_to_announce({}, now)})
+            return
+        if not self.config["monthly_posts"]:
             return
         month = month_to_announce(state, now)
         if not month or not fresh:
             return
-        text = winner_message(self.games, month)
+        text = winner_message(self.games, month, self.awards)
         channel = self.get_channel(int(self.config["monthly_channel_id"]))
         if text:
             if not channel:

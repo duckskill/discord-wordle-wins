@@ -56,11 +56,12 @@ without a window and starts it whenever you sign in. `Stop Bot.bat` turns that o
 
 | Command | Answer |
 |---|---|
-| `/leaderboard` | This month, or an earlier one you pick |
-| `/alltime` | Everything so far, with the monthly winners |
+| `/leaderboard` | This month's championship and weekly winners, or an earlier month you pick |
+| `/alltime` | Wordle points since the start, with weeks and months won |
 
 Each answer is a picture of the full leaderboard, then a video of the race that plays in the chat.
-At noon on the 1st, or when the bot is next started, it posts both for the month that ended. They
+At noon on the Monday after a month's last Sunday, or when the bot is next started, it posts both for
+the month that ended. They
 go to the first chosen channel with "wordle" in its name. To change that, set `monthly_channel_id`
 in `config.json`. The bot needs **Send Messages** and **Attach Files** there.
 
@@ -73,9 +74,17 @@ yourself, run `python render.py`.
 |---|---|---|---|---|---|---|---|
 | Points | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
 
-The most points in a calendar month wins the month, and ties share it. The animation can also show
-days won (fewest guesses that day) and puzzles solved. A game that appears in both a person's post
-and the app's daily summary counts once. Old puzzles from the archive are left out.
+**Weeks** run Monday to Sunday, and the most Wordle points wins the week.
+
+**Months** are a championship scored like Formula 1. Each finished week gives its top ten 25, 18, 15,
+12, 10, 8, 6, 4, 2 and 1 points, and the most of those wins the month. A week counts for the month its
+Sunday is in. Players tied in a week each get the points for the place they share. If a month is
+tied, whoever won more weeks takes it, and otherwise it's shared.
+
+**All time** adds up Wordle points, and shows weeks and months won.
+
+A game that appears in both a person's post and the app's daily summary counts once. Old puzzles from
+the archive are left out.
 
 ## Settings
 
@@ -84,6 +93,8 @@ and the app's daily summary counts once. Old puzzles from the archive are left o
 - `start_date`: skips messages before this day, for example `"2025-01-01"`. If you later change it to
   an earlier day, run `python wordle.py --full`.
 - `min_players_for_a_win`: for days won, set to 2 to ignore days when only one person played.
+- `week_points`: what each place in a week is worth in the month, best first.
+- `monthly_posts`: `false` stops the bot posting monthly winners by itself.
 - `same_person`: joins two names, for example `{"Old Name": "New Name"}`.
 
 ## Privacy

@@ -44,6 +44,10 @@ DEFAULT_CONFIG = {
     "start_date": "2021-12-01",          # Wordle score sharing began that month
     "min_players_for_a_win": 1,
     "same_person": {},
+    # What each place in a week is worth in the monthly championship, as in Formula 1.
+    "week_points": [25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
+    # Whether bot.py posts each month's winner by itself.
+    "monthly_posts": True,
 }
 
 # "Wordle 1,234 3/6*", "Wordle 215 X/6", "Wordle 1,000 (party emoji) 4/6"
@@ -489,7 +493,7 @@ def tally(data, config):
 
 
 def standings(games):
-    """Players with their totals, most points first. 1 guess is 6 points, 6 is 1, a miss is 0."""
+    """Players with their Wordle points, most first. 1 guess is 6 points, 6 is 1, a miss is 0."""
     table = {}
     for game in games:
         for player, guesses in game["scores"].items():
@@ -504,31 +508,117 @@ def standings(games):
                   key=lambda r: (-r[1]["points"], -r[1]["solved"], r[0].casefold()))
 
 
-def by_month(games):
-    """Games grouped by calendar month, such as '2026-12', oldest first."""
-    months = defaultdict(list)
-    for game in games:
-        months[game["date"][:7]].append(game)
-    return dict(sorted(months.items()))
-
-
-def champions(games):
-    """(names, points) for the most points. Ties share the win."""
-    rows = standings(games)
-    top = rows[0][1]["points"] if rows else 0
-    return ([p for p, row in rows if row["points"] == top] if top else []), top
-
-
 def month_name(month):
     return f"{dt.date.fromisoformat(month + '-01'):%B %Y}"
 
 
-def month_winners(games, today=None):
-    """[{month, winners, points}] for months that are over."""
-    current = (today or dt.date.today()).isoformat()[:7]
-    return [{"month": month, "winners": names, "points": points}
-            for month, played in by_month(games).items() if month < current
-            for names, points in [champions(played)] if names]
+def sunday(date):
+    """The last day of the week a date is in. Weeks run Monday to Sunday."""
+    day = dt.date.fromisoformat(date)
+    return day + dt.timedelta(days=6 - day.weekday())
+
+
+def last_sunday(month):
+    """The day a championship month ends."""
+    first = dt.date.fromisoformat(month + "-01")
+    last = (first.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+    return last - dt.timedelta(days=(last.weekday() + 1) % 7)
+
+
+def by_month(games):
+    """Games grouped by championship month, such as '2026-12', oldest first.
+
+    A week counts for the month its Sunday is in, so a month is made of whole weeks.
+    """
+    months = defaultdict(list)
+    for game in games:
+        months[sunday(game["date"]).isoformat()[:7]].append(game)
+    return dict(sorted(months.items()))
+
+
+def ranked(rows, key):
+    """Adds each row's place, best first. Equal rows share a place."""
+    rows = sorted(rows, key=lambda row: ([-value for value in key(row)],
+                                         -row.get("wordle_points", 0), row["player"].casefold()))
+    for position, row in enumerate(rows):
+        tied = position and key(row) == key(rows[position - 1])
+        row["rank"] = rows[position - 1]["rank"] if tied else position + 1
+    return rows
+
+
+def weeks(games, awards=None, today=None):
+    """Every week, oldest first:
+
+    {start, end, month, final, winners, standings: [{player, points, played, solved,
+    guesses, rank, award}]}
+
+    `points` are Wordle points. `award` is what the place is worth in the monthly championship;
+    tied players each get it in full. In a week that is still going, `final` is False and nobody
+    has an award yet.
+    """
+    awards = DEFAULT_CONFIG["week_points"] if awards is None else awards
+    today = today or dt.date.today()
+    grouped = defaultdict(list)
+    for game in games:
+        grouped[sunday(game["date"])].append(game)
+    result = []
+    for end, played in sorted(grouped.items()):
+        rows = ranked([{"player": player, "points": row["points"], "played": row["played"],
+                        "solved": row["solved"], "guesses": row["guesses"]}
+                       for player, row in standings(played)], lambda row: (row["points"],))
+        for row in rows:
+            worth = end < today and row["points"] and row["rank"] <= len(awards)
+            row["award"] = awards[row["rank"] - 1] if worth else 0
+        result.append({"start": (end - dt.timedelta(days=6)).isoformat(), "end": end.isoformat(),
+                       "month": end.isoformat()[:7], "final": end < today,
+                       "winners": [r["player"] for r in rows if r["rank"] == 1 and r["points"]],
+                       "standings": rows})
+    return result
+
+
+def championship(games, month, awards=None, today=None):
+    """One month's championship:
+
+    {month, final, winners, points, weeks, standings: [{player, points, weeks_won, wordle_points,
+    played, solved, guesses, rank}]}
+
+    `points` are championship points from finished weeks. Equal points are split by weeks won, and
+    then shared. `weeks` is as in weeks(), including one that is still going.
+    """
+    today = today or dt.date.today()
+    mine = [week for week in weeks(games, awards, today) if week["month"] == month]
+    table = {}
+    for week in mine:
+        for row in week["standings"]:
+            total = table.setdefault(row["player"], {"player": row["player"], "points": 0,
+                                                     "weeks_won": 0, "wordle_points": 0, "played": 0,
+                                                     "solved": 0, "guesses": 0})
+            total["wordle_points"] += row["points"]
+            for count in ("played", "solved", "guesses"):
+                total[count] += row[count]
+            total["points"] += row["award"]
+            total["weeks_won"] += week["final"] and row["player"] in week["winners"]
+    rows = ranked(table.values(), lambda row: (row["points"], row["weeks_won"]))
+    return {"month": month, "final": last_sunday(month) < today, "weeks": mine, "standings": rows,
+            "winners": [r["player"] for r in rows if r["rank"] == 1 and r["points"]],
+            "points": rows[0]["points"] if rows else 0}
+
+
+def month_winners(games, awards=None, today=None):
+    """The championships of finished months that have a winner, oldest first."""
+    seasons = [championship(games, month, awards, today) for month in by_month(games)]
+    return [season for season in seasons if season["final"] and season["winners"]]
+
+
+def all_time(games, awards=None, today=None):
+    """[{player, points, played, solved, average, weeks_won, months_won, rank}] by Wordle points."""
+    weekly = [w for week in weeks(games, awards, today) if week["final"] for w in week["winners"]]
+    monthly = [w for season in month_winners(games, awards, today) for w in season["winners"]]
+    return ranked([{"player": player, "points": row["points"], "played": row["played"],
+                    "solved": row["solved"],
+                    "average": round(row["guesses"] / row["solved"], 2) if row["solved"] else None,
+                    "weeks_won": weekly.count(player), "months_won": monthly.count(player)}
+                   for player, row in standings(games)], lambda row: (row["points"],))
 
 
 def pictures_for(games, data, ids):
@@ -541,23 +631,28 @@ def pictures_for(games, data, ids):
     return pictures
 
 
-def page_html(games, pictures, month=None, demo=False, today=None):
-    """The animation page, for one month or for everything."""
-    current = (today or dt.date.today()).isoformat()[:7]
-    if not month:
-        title, crown = "All time", "All-time leader"
-    else:
+def page_html(games, pictures, month=None, demo=False, today=None, awards=None):
+    """The animation page, for one month or for everything. `games` is always the full list."""
+    today = today or dt.date.today()
+    season = championship(games, month, awards, today) if month else None
+    if month:
         title = month_name(month)
-        crown = f"{title.split()[0]} winner" if month < current else f"Leading {title.split()[0]} so far"
-    payload = {"games": games, "months": [] if month else month_winners(games, today),
-               "pictures": pictures, "title": title, "crown": crown, "oneMonth": bool(month),
-               "period": {"kind": "month", "month": month, "final": month < current} if month
-               else {"kind": "all", "final": False}, "demo": demo}
+        crown = f"Most Wordle points in {title.split()[0]}"
+    else:
+        title, crown = "All time", "All-time leader"
+    payload = {
+        "games": by_month(games).get(month, []) if month else games,
+        "period": {"kind": "month", "month": month, "final": season["final"]} if month
+        else {"kind": "all", "final": False},
+        "championship": season,
+        "weeks": season["weeks"] if month else weeks(games, awards, today),
+        "months": [] if month else month_winners(games, awards, today),
+        "pictures": pictures, "title": title, "crown": crown, "oneMonth": bool(month), "demo": demo}
     text = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
     return (HERE / "animation_template.html").read_text("utf-8").replace("/*DATA*/null", text)
 
 
-def write_outputs(games, stem, pictures, demo=False):
+def write_outputs(games, stem, pictures, demo=False, awards=None):
     with open(HERE / f"{stem}.csv", "w", newline="", encoding="utf-8-sig") as file:
         writer = csv.writer(file)
         writer.writerow(["date", "puzzle", "player", "guesses", "points", "won_the_day"])
@@ -567,7 +662,7 @@ def write_outputs(games, stem, pictures, demo=False):
                                  "X" if guesses == 7 else guesses, 7 - guesses,
                                  "yes" if player in game["winners"] else ""])
     target = HERE / f"{stem}.html"
-    target.write_text(page_html(games, pictures, demo=demo), "utf-8")
+    target.write_text(page_html(games, pictures, demo=demo, awards=awards), "utf-8")
     return target
 
 
@@ -620,16 +715,27 @@ def report(args):
     if not games:
         raise Stop("No Wordle results found. Check the channels in config.json, or delete that "
                    "file to choose again.")
-    page = write_outputs(games, "wordle_wins", pictures_for(games, data, ids))
+    page = write_outputs(games, "wordle_wins", pictures_for(games, data, ids),
+                         awards=config["week_points"])
     print(f"\n{len(games):,} days of Wordle, {games[0]['date']} to {games[-1]['date']}")
-    print(f"{'':24}{'points':>8}{'days won':>10}{'solved':>8}{'played':>8}{'average':>9}")
-    for player, row in standings(games):
-        average = f"{row['guesses'] / row['solved']:.2f}" if row["solved"] else "-"
-        print(f"{player[:23]:24}{row['points']:>8,}{row['wins']:>10}{row['solved']:>8}"
-              f"{row['played']:>8}{average:>9}")
-    print("\nMonthly winners")
-    for won in month_winners(games):
-        print(f"  {month_name(won['month']):16}{' & '.join(won['winners'])}, {won['points']} points")
+    awards = config["week_points"]
+    print(f"{'':24}{'points':>8}{'weeks won':>11}{'months won':>12}{'solved':>8}{'played':>8}"
+          f"{'average':>9}")
+    for row in all_time(games, awards):
+        print(f"{row['player'][:23]:24}{row['points']:>8,}{row['weeks_won']:>11}"
+              f"{row['months_won']:>12}{row['solved']:>8}{row['played']:>8}{row['average'] or '-':>9}")
+    for month in by_month(games):
+        season = championship(games, month, awards)
+        print(f"\n{month_name(month)}{'' if season['final'] else ', so far'}")
+        for week in season["weeks"]:
+            best = week["standings"][0]["points"]
+            print(f"  {week['start']} to {week['end']}  "
+                  f"{'won by' if week['final'] else 'led by'} {' & '.join(week['winners'])}, "
+                  f"{best} Wordle points")
+        for row in season["standings"]:
+            if row["points"]:
+                print(f"  {row['rank']:>3}. {row['player'][:23]:24}{row['points']:>4}"
+                      f"{row['weeks_won']:>4} weeks won")
     late = sum(s["why"] == "late" for s in data["skipped"].values())
     unread = len(data["skipped"]) - late
     if late:
