@@ -1,0 +1,37 @@
+"""Checks the bot's messages and monthly post without connecting. Run: python tests/test_bot.py"""
+import asyncio, datetime as dt, pathlib, sys, tempfile
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import bot, wordle
+from types import SimpleNamespace as NS
+G = lambda date, **s: {"date": date, "puzzle": 1, "scores": s, "winners": []}
+games = [G("2026-11-30", a_b=1, c=7), G("2026-12-01", a_b=2, c=2)]
+print(bot.month_message(games, "2026-12"), bot.alltime_message(games, dt.date(2027, 1, 2)), bot.winner_message(games, "2026-12"), sep="\n\n")
+assert "tie for December 2026" in bot.winner_message(games, "2026-12")
+assert bot.winner_message(games, "2026-10") is None and "No scores" in bot.month_message(games, "2026-10")
+many = [G("2026-12-01", **{f"player{'x' * 60}{i}": 3 for i in range(80)})]
+assert len(bot.month_message(many, "2026-12")) <= 2000 and len(bot.alltime_message(many)) <= 2000
+at = lambda *a: dt.datetime(*a)
+assert bot.month_to_announce({"announced": "2026-11"}, at(2026, 12, 28)) is None
+assert bot.month_to_announce({"announced": "2026-11"}, at(2027, 1, 1, 9)) is None
+assert bot.month_to_announce({"announced": "2026-11"}, at(2027, 1, 1, 12)) == "2026-12"
+assert bot.month_to_announce({"announced": "2026-12"}, at(2027, 1, 5)) is None
+
+async def flow():
+    config = {**wordle.DEFAULT_CONFIG, "server_id": "5", "channel_ids": ["7"], "monthly_channel_id": "7"}
+    client = bot.WordleBot(config, "x")
+    assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime"}
+    bot.STATE_FILE = pathlib.Path(tempfile.mkdtemp()) / "state.json"
+    sent, fresh = [], True
+    async def send(text): sent.append(text)
+    async def update(): client.games = games; return fresh
+    client.get_channel, client.update = lambda _: NS(send=send), update
+    now = at(2026, 12, 28, 10)
+    bot.dt = NS(datetime=NS(now=lambda: now), timedelta=dt.timedelta, date=dt.date)
+    await client.check.coro(client); assert not sent             # first start posts nothing old
+    now = at(2027, 1, 1, 13); fresh = False
+    await client.check.coro(client); assert not sent             # waits for fresh results
+    fresh = True
+    await client.check.coro(client); await client.check.coro(client)
+    assert len(sent) == 1 and "December 2026" in sent[0]         # posted once
+asyncio.run(flow())
+print("ok")

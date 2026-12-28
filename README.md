@@ -1,10 +1,15 @@
 # Discord Wordle Wins
 
 Find out who is actually the best at Wordle in your Discord server. This reads the scores people
-posted, counts who won each day, and makes an animated bar race you can save as a video.
+posted, keeps monthly and all-time leaderboards, and makes an animated race with everyone's
+profile pictures that you can save as a video.
 
 It understands scores shared as text (`Wordle 1,234 3/6`) and the daily results posted by
-Discord's Wordle app. The bot only reads messages. It never posts.
+Discord's Wordle app.
+
+- `wordle.py` reads the scores and builds the animation. It never posts.
+- `bot.py` is optional. While it runs, it answers `/leaderboard` and `/alltime` in Discord, and
+  posts the winner after each month ends.
 
 **Status:** new. It has been tested on made-up messages, but not yet checked against real posts from
 Discord's Wordle app, so counts may be off until that is done.
@@ -13,14 +18,14 @@ To see the animation with made-up players, download `demo.html` and open it.
 
 ## Setup
 
-You need Python 3.9 or newer. There is nothing else to install.
+You need Python 3.9 or newer. Only the bot needs anything else (discord.py).
 
 1. Create an application in the [Discord developer portal](https://discord.com/developers/applications).
 2. On its **Bot** page, turn on **Message Content Intent** and save.
 3. Press **Reset Token** and copy the token. Treat it like a password.
 4. Run `python wordle.py`, or double-click `Update Wordle.bat` on Windows, and paste the token.
 5. Someone with **Manage Server** opens the invite link it prints. The bot asks only to view
-   channels and read message history.
+   channels, read message history and send messages.
 6. Run it again and pick the channels to read.
 
 The first scan of a busy channel can take a while. If it stops, run it again and it carries on.
@@ -37,9 +42,26 @@ After that, each run reads only new messages.
 
 Results go to `wordle_wins.html` and `wordle_wins.csv`.
 
-## How wins are counted
+## The bot
 
-The fewest guesses each day wins, and ties all count. A game that appears in both a person's post
+Finish the setup above first. Then double-click `Start Wordle Bot.bat` on Windows, or run:
+
+    python -m pip install -r requirements.txt
+    python bot.py
+
+Leave it running. The commands only answer while it is, and `/leaderboard` can also show an earlier
+month. The monthly winner is posted at noon on the 1st, or when the bot is next started. It goes
+to the first chosen channel with "wordle" in its name. To change that, set `monthly_channel_id` in
+`config.json`. The bot needs **Send Messages** there.
+
+## Scoring
+
+| Solved in | 1 | 2 | 3 | 4 | 5 | 6 | Missed |
+|---|---|---|---|---|---|---|---|
+| Points | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+
+The most points in a calendar month wins the month, and ties share it. The animation can also show
+days won (fewest guesses that day) and puzzles solved. A game that appears in both a person's post
 and the app's daily summary counts once. Old puzzles from the archive are left out.
 
 ## Settings
@@ -48,12 +70,12 @@ and the app's daily summary counts once. Old puzzles from the archive are left o
 
 - `start_date`: skips messages before this day, for example `"2025-01-01"`. If you later change it to
   an earlier day, run `python wordle.py --full`.
-- `min_players_for_a_win`: set to 2 to ignore days when only one person played.
+- `min_players_for_a_win`: for days won, set to 2 to ignore days when only one person played.
 - `same_person`: joins two names, for example `{"Old Name": "New Name"}`.
 
 ## Privacy
 
-Your token, settings and results stay in this folder, and `.gitignore` keeps them out of git.
+Your token, settings, results and downloaded profile pictures stay in this folder, and `.gitignore` keeps them out of git.
 Ask your server before publishing anyone's scores.
 
 Not affiliated with Discord or The New York Times.

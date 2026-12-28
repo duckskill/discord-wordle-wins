@@ -29,14 +29,28 @@ class F:
             c=p.split("/")[2]; a=int(p.split("after=")[1]); m=sorted([x for x in store[c] if int(x["id"])>a],key=lambda x:int(x["id"]))[:100]; return m[::-1]
         u=p.split("/")[-1]
         if u=="4" and "members" in p: raise urllib.error.HTTPError(p,404,"",{},io.BytesIO())
+        if p.startswith("/users/"): return {"id":u,"username":"u"+u}
         return {"user":{"id":u,"username":"u"+u,"global_name":"Name "+u},"nick":None}
 w.DATA_FILE=pathlib.Path(tempfile.mkdtemp())/"data.json"
 data={"read_up_to":{},"messages":{},"people":{},"skipped":{}}
 c={**w.DEFAULT_CONFIG,"server_id":"s","channel_ids":["g","w"],"same_person":{"big al":"Al"}}
-w.scan(F(),c,{},data); g,cl=w.tally(data,c); print(json.dumps(g)); assert len(g)==1 and not cl
+w.scan(F(),c,{},data); g,cl,ids=w.tally(data,c); print(json.dumps(g)); assert len(g)==1 and not cl
 assert g[0]["winners"]==["Name 3"] and g[0]["scores"]=={"Name 1":3,"Name 2":3,"Name 3":2,"Al":4,"u4":7}
 b=len(data["messages"]); store["w"].append(msg(f"Wordle {n+1} 4/6",d+dt.timedelta(days=1),"1"))
 w.scan(F(),c,{},data); assert len(data["messages"])==b+1 and len(w.tally(data,c)[0])==2
+assert data["people"]["4"]["picture"]=="embed/avatars/0.png" and ids["Name 1"]=="1"
+# points, months, ties
+G=lambda date,**s:{"date":date,"puzzle":1,"scores":s,"winners":[]}
+gs=[G("2026-11-30",a=1,b=7),G("2026-12-01",a=6,b=3),G("2026-12-02",a=3)]
+assert w.month_winners(gs,dt.date(2027,1,1))==[{"month":"2026-11","winners":["a"],"points":6},{"month":"2026-12","winners":["a"],"points":5}]
+assert len(w.month_winners(gs,dt.date(2026,12,28)))==1
+assert w.champions([G("2026-12-01",a=2,b=2)])==(["a","b"],5) and w.champions([G("2026-12-01",a=7)])==([],0)
+# only one program at a time
+with w.OneAtATime():
+    try:
+        with w.OneAtATime(): raise AssertionError("two at once")
+    except w.Busy: pass
+with w.OneAtATime(): pass
 # A later start date skips saved progress from earlier years; an earlier one doesn't go back.
 class Asked(F):
     def get(s,p):

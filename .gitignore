@@ -1,11 +1,16 @@
 # Private: never commit these
 bot_token.txt
+avatars/
 config.json
 data.json
 data.tmp
+bot_state.json
+bot_state.tmp
+wordle.lock
 config.tmp
 wordle_wins.html
 wordle_wins.csv
 
 demo.csv
 __pycache__/
+.venv/

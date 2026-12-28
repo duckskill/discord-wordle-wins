@@ -5,9 +5,11 @@
     python wordle.py --offline  rebuild from saved results without contacting Discord
     python wordle.py --demo     build a sample animation from made-up players
 
-Needs Python 3.9 or newer and nothing else. The bot only ever reads messages.
+Needs Python 3.9 or newer and nothing else. This program only reads messages. bot.py adds
+Discord commands and a monthly post on top of it.
 """
 import argparse
+import base64
 import csv
 import datetime as dt
 import getpass
@@ -15,19 +17,23 @@ import json
 import random
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import webbrowser
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOKEN_FILE = HERE / "bot_token.txt"      # secret: never share this file
 CONFIG_FILE = HERE / "config.json"
 DATA_FILE = HERE / "data.json"
+PICTURES = HERE / "avatars"              # downloaded profile pictures
 API = "https://discord.com/api/v10"
-READ_PERMISSIONS = 1024 + 65536          # View Channels + Read Message History
+CDN = "https://cdn.discordapp.com/"
+INVITE_PERMISSIONS = 1024 + 65536 + 2048  # View Channels, Read Message History, Send Messages
 DISCORD_EPOCH_MS = 1420070400000
 WORDLE_DAY_ZERO = dt.date(2021, 6, 19)
 
@@ -48,6 +54,37 @@ MENTION = re.compile(r"<@!?(\d+)>")
 
 class Stop(Exception):
     """A problem the person can fix; shown without a traceback."""
+
+
+class Busy(Stop):
+    """Another window or the bot is updating the saved results."""
+
+
+class OneAtATime:
+    """Keeps two programs from updating data.json together. The system frees it after a crash."""
+
+    def __enter__(self):
+        self.file = open(HERE / "wordle.lock", "a+")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self.file.seek(0)
+                msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.file.close()
+            raise Busy("Another Wordle window or the bot is updating right now. Try again when "
+                       "it's done.")
+        return self
+
+    def __exit__(self, *_):
+        if sys.platform == "win32":
+            import msvcrt
+            self.file.seek(0)
+            msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+        self.file.close()
 
 
 # ---------- Discord ----------
@@ -165,7 +202,14 @@ def load(path, default):
 def save(path, value):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), "utf-8")
-    temporary.replace(path)
+    for attempt in range(20):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:      # Windows refuses while another program is reading the file
+            if attempt == 19:
+                raise
+            time.sleep(0.1)
 
 
 def get_token():
@@ -203,7 +247,7 @@ def connect(config):
     if not servers:
         raise Stop("The bot isn't in a server yet. Someone with 'Manage Server' there "
                    "needs to open this link:\n  https://discord.com/oauth2/authorize?client_id="
-                   f"{app['id']}&scope=bot&permissions={READ_PERMISSIONS}\nThen run this again.")
+                   f"{app['id']}&scope=bot&permissions={INVITE_PERMISSIONS}\nThen run this again.")
     if config["server_id"] not in [s["id"] for s in servers]:
         server = servers[0]
         if len(servers) > 1:
@@ -219,6 +263,36 @@ def connect(config):
         config["channel_ids"] = [c["id"] for c in picked]
         save(CONFIG_FILE, config)
     return discord, {c["id"]: c["name"] for c in channels}
+
+
+def picture_path(user, member=None, server_id=None):
+    """Where Discord keeps someone's profile picture: server picture, own picture, or default."""
+    if member and member.get("avatar"):
+        return f"guilds/{server_id}/users/{user['id']}/avatars/{member['avatar']}.png"
+    if user.get("avatar"):
+        return f"avatars/{user['id']}/{user['avatar']}.png"
+    return f"embed/avatars/{(int(user['id']) >> 22) % 6}.png"
+
+
+def picture_data(path):
+    """A profile picture as a data: address, downloaded once. The page needs it inside itself,
+    because browsers won't save a video that contains pictures from other sites."""
+    if not re.fullmatch(r"[\w/]+\.png", path or ""):
+        return None
+    saved = PICTURES / path.replace("/", "_")
+    if not saved.exists():
+        request = urllib.request.Request(CDN + path + "?size=128",
+                                         headers={"User-Agent": "DiscordBot (https://discord.com, 1.0)"})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                image = response.read(2_000_000)
+        except OSError:
+            return None
+        if not image.startswith(b"\x89PNG"):
+            return None
+        PICTURES.mkdir(exist_ok=True)
+        saved.write_bytes(image)
+    return "data:image/png;base64," + base64.b64encode(saved.read_bytes()).decode()
 
 
 def remember(data, user, nick=None):
@@ -238,64 +312,102 @@ def start_of(config):
     return snowflake(dt.datetime.combine(day, dt.time(), dt.timezone.utc))
 
 
-def scan(discord, config, channel_names, data):
-    start = start_of(config)
-    for channel in config["channel_ids"]:
-        name = "#" + channel_names.get(channel, channel)
+def scan(discord, config, channel_names, data, show=True):
+    """Read what is new in every channel at the same time. Returns how many messages had results."""
+    start, lock, stop = start_of(config), threading.Lock(), threading.Event()
+    status = {}
+
+    def label(channel):
+        return "#" + channel_names.get(channel, channel)
+
+    def show_status():
+        if show:
+            line = " | ".join(f"{label(c)}: {s['read']:,} read, {s['at']}, {s['found']:,} with results"
+                              for c, s in status.items())
+            print("\r" + line.ljust(150), end="", flush=True)
+
+    def read_channel(channel):
         # Carry on from last time, or jump ahead if the start date is later than that.
-        after, read, found = str(max(int(data["read_up_to"].get(channel, 0)), start)), 0, 0
-        while True:
+        after = str(max(int(data["read_up_to"].get(channel, 0)), start))
+        mine = status[channel]
+        while not stop.is_set():
             try:
                 page = discord.get(f"/channels/{channel}/messages?limit=100&after={after}")
             except urllib.error.HTTPError as error:
                 if error.code in (403, 404):
-                    raise Stop(f"The bot can't read {name}. In that channel's permissions, give "
-                               "it 'View Channel' and 'Read Message History', then run this again.")
+                    raise Stop(f"The bot can't read {label(channel)}. In that channel's permissions, "
+                               "give it 'View Channel' and 'Read Message History', then run this "
+                               "again.")
                 raise
             if not page:
                 break
-            for message in page:
-                kind, results = parse(message)
-                if results:
-                    found += 1
-                    data["messages"][message["id"]] = {"kind": kind, "results": results}
-                    if kind == "share":
-                        remember(data, message["author"])
-                    for user in message.get("mentions") or []:
-                        remember(data, user)
-                elif kind:
-                    data["skipped"][message["id"]] = {
-                        "why": kind, "channel": name, "text": message_text(message)[:400]}
-            after = max((m["id"] for m in page), key=int)
-            read += len(page)
-            data["read_up_to"][channel] = after
-            if read % 2000 < 100:
-                save(DATA_FILE, data)
-            print(f"\r{name}: {read:,} new messages read, up to "
-                  f"{sent_at(after):%b %Y}, {found:,} with Wordle results", end="", flush=True)
-        save(DATA_FILE, data)
-        print(f"\r{name}: {read:,} new messages read, {found:,} with Wordle results" + " " * 24)
+            with lock:
+                for message in page:
+                    kind, results = parse(message)
+                    if results:
+                        mine["found"] += 1
+                        data["messages"][message["id"]] = {"kind": kind, "results": results}
+                        if kind == "share":
+                            remember(data, message["author"])
+                        for user in message.get("mentions") or []:
+                            remember(data, user)
+                    elif kind:
+                        data["skipped"][message["id"]] = {
+                            "why": kind, "channel": label(channel),
+                            "text": message_text(message)[:400]}
+                after = max((m["id"] for m in page), key=int)
+                mine["read"] += len(page)
+                mine["at"] = f"{sent_at(after):%b %Y}"
+                data["read_up_to"][channel] = after
+                if mine["read"] % 2000 < 100:
+                    save(DATA_FILE, data)
+                show_status()
+        with lock:
+            mine["at"] = "stopped" if stop.is_set() else "done"
+            show_status()
 
+    for channel in config["channel_ids"]:
+        status[channel] = {"read": 0, "found": 0, "at": "starting"}
+    with ThreadPoolExecutor(max(1, len(status))) as pool:
+        waiting = {pool.submit(read_channel, channel) for channel in status}
+        try:
+            while waiting:
+                finished, waiting = wait(waiting, timeout=0.5, return_when="FIRST_EXCEPTION")
+                for one in finished:
+                    one.result()
+        finally:
+            stop.set()          # after an error or Ctrl+C, let the other channels finish their page
+    if show:
+        print()
+
+    found = sum(s["found"] for s in status.values())
     ids = {r[1] for m in data["messages"].values() for r in m["results"] if r[1][0] != "@"}
-    for user_id in sorted(ids):
+    unknown = {i for i in ids if "picture" not in data["people"].get(i, {})}
+    for user_id in sorted(ids if found else unknown):
+        member, user = None, None
         try:
             member = discord.get(f"/guilds/{config['server_id']}/members/{user_id}")
-            remember(data, member["user"], member.get("nick"))
+            user = member["user"]
         except urllib.error.HTTPError as error:
             if error.code not in (403, 404):     # 404: they left the server
                 raise
-            if user_id not in data["people"]:
-                try:
-                    remember(data, discord.get(f"/users/{user_id}"))
-                except urllib.error.HTTPError:
-                    pass
+            try:
+                user = discord.get(f"/users/{user_id}")
+            except urllib.error.HTTPError:
+                user = {"id": user_id}
+        remember(data, user, member and member.get("nick"))
+        data["people"][user_id]["picture"] = picture_path(user, member, config["server_id"])
     save(DATA_FILE, data)
+    return found
 
 
 # ---------- Tallying ----------
 
 def tally(data, config):
-    """Merge duplicate posts and work out who won each day."""
+    """Merge duplicate posts and work out who won each day.
+
+    Returns the games, days with clashing summaries, and the user id behind each name.
+    """
     people = data["people"]
 
     def shown(user_id):
@@ -304,10 +416,10 @@ def tally(data, config):
 
     owners = defaultdict(set)
     for user_id, names in people.items():
-        for name in names.values():
+        for name in {names.get("nick"), names.get("global"), names.get("username")} - {None}:
             owners[name.casefold()].add(user_id)
     aliases = {k.casefold(): v for k, v in config["same_person"].items()}
-    display_count = defaultdict(set)
+    display_count, ids = defaultdict(set), {}
     for user_id in people:
         display_count[shown(user_id)].add(user_id)
 
@@ -319,9 +431,11 @@ def tally(data, config):
             player = next(iter(match))
         name = shown(player)
         if name.casefold() in aliases:
+            ids.setdefault(aliases[name.casefold()], player)
             return aliases[name.casefold()]
         if len(display_count[name]) > 1:
             name = f"{name} ({people[player].get('username', player)})"
+        ids[name] = player
         return name
 
     days, summaries = defaultdict(dict), defaultdict(int)
@@ -342,31 +456,74 @@ def tally(data, config):
         games.append({"puzzle": puzzle, "date": day_of(puzzle).isoformat(),
                       "scores": scores, "winners": winners})
     clashes = [puzzle for puzzle, count in summaries.items() if count > 1]
-    return games, clashes
+    return games, clashes, ids
 
 
 def standings(games):
+    """Players with their totals, most points first. 1 guess is 6 points, 6 is 1, a miss is 0."""
     table = {}
     for game in games:
         for player, guesses in game["scores"].items():
-            row = table.setdefault(player, {"wins": 0, "solved": 0, "played": 0, "guesses": 0})
+            row = table.setdefault(player, {"points": 0, "wins": 0, "solved": 0, "played": 0,
+                                            "guesses": 0})
+            row["points"] += 7 - guesses
             row["played"] += 1
             row["solved"] += guesses < 7
             row["guesses"] += guesses if guesses < 7 else 0
             row["wins"] += player in game["winners"]
-    return sorted(table.items(), key=lambda r: (-r[1]["wins"], -r[1]["solved"], r[0].casefold()))
+    return sorted(table.items(),
+                  key=lambda r: (-r[1]["points"], -r[1]["solved"], r[0].casefold()))
 
 
-def write_outputs(games, stem, demo=False):
+def by_month(games):
+    """Games grouped by calendar month, such as '2026-12', oldest first."""
+    months = defaultdict(list)
+    for game in games:
+        months[game["date"][:7]].append(game)
+    return dict(sorted(months.items()))
+
+
+def champions(games):
+    """(names, points) for the most points. Ties share the win."""
+    rows = standings(games)
+    top = rows[0][1]["points"] if rows else 0
+    return ([p for p, row in rows if row["points"] == top] if top else []), top
+
+
+def month_name(month):
+    return f"{dt.date.fromisoformat(month + '-01'):%B %Y}"
+
+
+def month_winners(games, today=None):
+    """[{month, winners, points}] for months that are over."""
+    current = (today or dt.date.today()).isoformat()[:7]
+    return [{"month": month, "winners": names, "points": points}
+            for month, played in by_month(games).items() if month < current
+            for names, points in [champions(played)] if names]
+
+
+def pictures_for(games, data, ids):
+    """Profile pictures for the players most likely to be on screen."""
+    pictures = {}
+    for player, _ in standings(games)[:30]:
+        image = picture_data(data["people"].get(ids.get(player), {}).get("picture"))
+        if image:
+            pictures[player] = image
+    return pictures
+
+
+def write_outputs(games, stem, pictures, demo=False):
     with open(HERE / f"{stem}.csv", "w", newline="", encoding="utf-8-sig") as file:
         writer = csv.writer(file)
-        writer.writerow(["date", "puzzle", "player", "guesses", "won_the_day"])
+        writer.writerow(["date", "puzzle", "player", "guesses", "points", "won_the_day"])
         for game in games:
             for player, guesses in sorted(game["scores"].items(), key=lambda s: s[1]):
                 writer.writerow([game["date"], game["puzzle"], player,
-                                 "X" if guesses == 7 else guesses,
+                                 "X" if guesses == 7 else guesses, 7 - guesses,
                                  "yes" if player in game["winners"] else ""])
-    payload = json.dumps({"games": games, "demo": demo}, ensure_ascii=False).replace("<", "\\u003c")
+    payload = json.dumps({"games": games, "months": month_winners(games),
+                          "pictures": pictures, "demo": demo},
+                         ensure_ascii=False).replace("<", "\\u003c")
     page = (HERE / "animation_template.html").read_text("utf-8").replace("/*DATA*/null", payload)
     target = HERE / f"{stem}.html"
     target.write_text(page, "utf-8")
@@ -388,6 +545,63 @@ def demo_games():
     return games
 
 
+def demo_pictures():
+    """Made-up profile pictures: simple animal faces."""
+    looks = [("#ffd166", "#e07a3f", "M22 44 L34 12 L56 32Z M106 44 L94 12 L72 32Z"),
+             ("#9ad1d4", "#5b7f95", "M20 40 a18 18 0 1 1 30 -14Z M108 40 a18 18 0 1 0 -30 -14Z"),
+             ("#f7a1c4", "#fff4f8", "M40 36 Q30 -4 48 4 Q58 14 54 34Z M88 36 Q98 -4 80 4 Q70 14 74 34Z"),
+             ("#b8e986", "#4f9d4a", "M34 40 a14 14 0 1 1 26 -8Z M94 40 a14 14 0 1 0 -26 -8Z"),
+             ("#c3b1e1", "#6b5b95", "M24 50 L20 16 L52 34Z M104 50 L108 16 L76 34Z"),
+             ("#ffb4a2", "#8d5a4a", "M18 56 Q8 22 38 30Z M110 56 Q120 22 90 30Z")]
+    pictures = {}
+    for name, (back, fur, ears) in zip("ABCDEF", looks):
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">'
+               f'<rect width="128" height="128" fill="{back}"/><path d="{ears}" fill="{fur}"/>'
+               f'<ellipse cx="64" cy="70" rx="42" ry="38" fill="{fur}"/>'
+               '<circle cx="48" cy="64" r="8" fill="#fff"/><circle cx="80" cy="64" r="8" fill="#fff"/>'
+               '<circle cx="50" cy="65" r="4" fill="#222"/><circle cx="82" cy="65" r="4" fill="#222"/>'
+               '<path d="M54 84 Q64 94 74 84" stroke="#222" stroke-width="4" fill="none" '
+               'stroke-linecap="round"/></svg>')
+        pictures[f"Player {name}"] = ("data:image/svg+xml;base64,"
+                                      + base64.b64encode(svg.encode()).decode())
+    return pictures
+
+
+def report(args):
+    config = {**DEFAULT_CONFIG, **load(CONFIG_FILE, {})}
+    data = {"read_up_to": {}, "messages": {}, "people": {}, "skipped": {}}
+    if args.offline or not args.full:
+        data.update(load(DATA_FILE, {}))
+    if not args.offline:
+        discord, channel_names = connect(config)
+        scan(discord, config, channel_names, data)
+    games, clashes, ids = tally(data, config)
+    if not games:
+        raise Stop("No Wordle results found. Check the channels in config.json, or delete that "
+                   "file to choose again.")
+    page = write_outputs(games, "wordle_wins", pictures_for(games, data, ids))
+    print(f"\n{len(games):,} days of Wordle, {games[0]['date']} to {games[-1]['date']}")
+    print(f"{'':24}{'points':>8}{'days won':>10}{'solved':>8}{'played':>8}{'average':>9}")
+    for player, row in standings(games):
+        average = f"{row['guesses'] / row['solved']:.2f}" if row["solved"] else "-"
+        print(f"{player[:23]:24}{row['points']:>8,}{row['wins']:>10}{row['solved']:>8}"
+              f"{row['played']:>8}{average:>9}")
+    print("\nMonthly winners")
+    for won in month_winners(games):
+        print(f"  {month_name(won['month']):16}{' & '.join(won['winners'])}, {won['points']} points")
+    late = sum(s["why"] == "late" for s in data["skipped"].values())
+    unread = len(data["skipped"]) - late
+    if late:
+        print(f"\nLeft out {late} shares of puzzles that weren't from that day.")
+    if unread:
+        print(f"\n{unread} bot messages had scores in a layout this doesn't know. "
+              "They are under 'skipped' in data.json.")
+    if clashes:
+        print(f"\n{len(clashes)} days had more than one app summary, so their dates may be off "
+              "by one: " + ", ".join(day_of(p).isoformat() for p in sorted(clashes)[:10]))
+    return page
+
+
 def main():
     parser = argparse.ArgumentParser(description="Count Wordle wins from a Discord server.")
     parser.add_argument("--full", action="store_true", help="scan every message again")
@@ -397,35 +611,12 @@ def main():
     args = parser.parse_args()
 
     if args.demo:
-        page = write_outputs(demo_games(), "demo", demo=True)
+        page = write_outputs(demo_games(), "demo", demo_pictures(), demo=True)
+    elif args.offline:
+        page = report(args)
     else:
-        config = {**DEFAULT_CONFIG, **load(CONFIG_FILE, {})}
-        data = {"read_up_to": {}, "messages": {}, "people": {}, "skipped": {}}
-        if not args.full:
-            data.update(load(DATA_FILE, {}))
-        if not args.offline:
-            discord, channel_names = connect(config)
-            scan(discord, config, channel_names, data)
-        games, clashes = tally(data, config)
-        if not games:
-            raise Stop("No Wordle results found. Check the channels in config.json, or delete that "
-                       "file to choose again.")
-        page = write_outputs(games, "wordle_wins")
-        print(f"\n{len(games):,} days of Wordle, {games[0]['date']} to {games[-1]['date']}")
-        print(f"{'':24}{'wins':>6}{'solved':>8}{'played':>8}{'average':>9}")
-        for player, row in standings(games):
-            average = f"{row['guesses'] / row['solved']:.2f}" if row["solved"] else "-"
-            print(f"{player[:23]:24}{row['wins']:>6}{row['solved']:>8}{row['played']:>8}{average:>9}")
-        late = sum(s["why"] == "late" for s in data["skipped"].values())
-        unread = len(data["skipped"]) - late
-        if late:
-            print(f"\nLeft out {late} shares of puzzles that weren't from that day.")
-        if unread:
-            print(f"\n{unread} bot messages had scores in a layout this doesn't know. "
-                  "They are under 'skipped' in data.json.")
-        if clashes:
-            print(f"\n{len(clashes)} days had more than one app summary, so their dates may be off "
-                  "by one: " + ", ".join(day_of(p).isoformat() for p in sorted(clashes)[:10]))
+        with OneAtATime():
+            page = report(args)
     print(f"\nAnimation: {page}")
     if not args.no_open:
         webbrowser.open(page.as_uri())
