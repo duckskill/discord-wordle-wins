@@ -1,7 +1,7 @@
-"""Turns the animation page into files Discord can show: an MP4 of the race and pictures of the
-leaderboard. It uses Edge or Chrome on this computer, without opening a window.
+"""Turns the animation page into an MP4 that plays in Discord. It uses Edge or Chrome on this
+computer, without opening a window.
 
-    python render.py                 makes wordle_wins.mp4 and wordle_wins.png from wordle_wins.html
+    python render.py                 makes wordle_wins.mp4 from wordle_wins.html
     python render.py demo.html       the same for another page
 """
 import base64
@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
-from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -51,21 +50,12 @@ def opened(html):
             browser.close()
 
 
-@lru_cache(maxsize=8)
-def boards(html):
-    """The leaderboard as PNG pictures. More than one only for very big servers."""
-    with opened(html) as page:
-        page.evaluate(RACE)
-        return [base64.b64decode(page.evaluate("n => drawBoard(n)", number).split(",", 1)[1])
-                for number in range(page.evaluate("boardPages()"))]
-
-
 # Newer animation pages offer window.race with numbered frames; this gives older ones the same.
 RACE = """async () => {
-  if (window.race) { await race.ready; return [race.frames, race.fps]; }
+  if (window.race) { await race.ready; return [race.frames, race.fps, race.poster ?? null]; }
   await ready; await document.fonts.ready; playing = false;
   window.race = { draw: i => draw(i / 30) };
-  return [Math.floor(TOTAL * 30), 30];
+  return [Math.floor(TOTAL * 30), 30, null];
 }"""
 
 
@@ -78,11 +68,12 @@ def video(html):
         target.touch()
         return target
     with opened(html) as page:
-        frames, per_second = page.evaluate(RACE)
+        frames, per_second, poster = page.evaluate(RACE)
         seconds = frames / per_second
         rate = int(min(4_000_000, MOST_BYTES * 8 * 0.9 / seconds))
-        # Chats show the first frame before anyone presses play, so start with the podium.
-        order = [max(0, frames - 2 * per_second), *range(frames)]
+        # Chats show the first frame before anyone presses play, so start with the page's pick or
+        # the podium.
+        order = [max(0, frames - 2 * per_second) if poster is None else poster, *range(frames)]
         part = target.with_suffix(".part.mp4")
         with tempfile.TemporaryFile() as errors:
             encoder = subprocess.Popen(
@@ -129,14 +120,11 @@ def main():
         sys.exit("Run wordle.py first, so there is something to show.")
     html = source.read_text("utf-8")
     try:
-        for number, picture in enumerate(boards(html), 1):
-            name = source.stem + ("" if number == 1 else f"-{number}") + ".png"
-            source.with_name(name).write_bytes(picture)
         print("Making the video. This takes about a minute.")
         source.with_suffix(".mp4").write_bytes(video(html).read_bytes())
     except Failed as problem:
         sys.exit(str(problem))
-    print(f"Done: {source.with_suffix('.mp4')} and {source.stem}.png")
+    print(f"Done: {source.with_suffix('.mp4')}")
 
 
 if __name__ == "__main__":

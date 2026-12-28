@@ -1,7 +1,7 @@
 """Checks the bot's messages and monthly post without connecting. Run: python tests/test_bot.py"""
 import asyncio, datetime as dt, pathlib, sys, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-import bot, render, wordle
+import bot, leaderboard, render, wordle
 from types import SimpleNamespace as NS
 G = lambda date, **s: {"date": date, "puzzle": 1, "scores": s, "winners": []}
 games = [G("2026-11-30", a_b=1, c=7), G("2026-12-01", a_b=2, c=2)]
@@ -26,11 +26,16 @@ async def flow():
     client = bot.WordleBot(config, "x")
     assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime"}
     bot.STATE_FILE = pathlib.Path(tempfile.mkdtemp()) / "state.json"
-    sent, fresh = [], True
-    edits = []
-    async def edit(content): edits.append(content)
-    async def send(text=None, files=None, file=None): sent.append(text or file.filename); return NS(edit=edit)
-    bot.render = NS(Failed=render.Failed, boards=lambda html: [b"png"], video=lambda html: __file__)
+    sent, edits, fresh, refuse = [], [], True, False
+    trouble = bot.discord.HTTPException(NS(status=400, reason="no"), "too big")
+    shows = lambda view: [i.content if hasattr(i, "content") else i.items[0].media.url for i in view.children]
+    async def edit(view, attachments=()):
+        if refuse and attachments: raise trouble
+        edits.append((shows(view), [f.filename for f in attachments]))
+    async def send(text=None, view=None, files=None, file=None, wait=None):
+        sent.append(text or (file.filename if file else (shows(view), [f.filename for f in files]))); return NS(edit=edit)
+    bot.render = NS(Failed=render.Failed, video=lambda html: __file__)
+    bot.leaderboard = NS(**{**vars(leaderboard), "pngs": lambda cards: [b"png"] * len(cards)})
     async def update(): client.games = games; return fresh
     client.get_channel, client.update = lambda _: NS(send=send), update
     now = at(2026, 12, 28, 10)
@@ -40,11 +45,20 @@ async def flow():
     await client.check.coro(client); assert not sent             # waits for fresh results
     fresh = True
     await client.check.coro(client); await client.check.coro(client)
-    assert len(sent) == 2 and "December 2026" in sent[0] and sent[1] == "wordle-2026-12.mp4"   # posted once
-    assert edits == [sent[0].split("\n")[0]]                     # "on its way" is gone
-    def broken(html): raise render.Failed("no browser")
-    bot.render.boards = broken; sent.clear()
+    assert len(sent) == len(edits) == 1                          # posted once, then the race is added
+    (texts, names), (after, attached) = sent[0], edits[0]
+    assert "December 2026" in texts[0] and "on its way" in texts[-1] and len(names) == len(texts) - 2
+    assert attached == names + ["wordle-2026-12.mp4"] and after[-1] == "attachment://wordle-2026-12.mp4" and after[0] == texts[0]
+    refuse = True; sent.clear(); edits.clear()
+    await client.show(send, None, "the text")
+    assert sent[1] == "wordle-all-time.mp4" and "on its way" not in str(edits)      # goes below instead
+    def broken(_): raise render.Failed("no browser")
+    bot.render.video = broken; sent.clear(); edits.clear()
+    await client.show(send, None, "the text"); assert len(sent) == 1 and "on its way" not in str(edits)
+    bot.drawn = broken; sent.clear()
     await client.show(send, "2026-12", "the text")
     assert sent == ["the text"]                                  # falls back to text
+    config["monthly_posts"] = False; wordle.save(bot.STATE_FILE, {"announced": "2026-11"}); sent.clear()
+    await client.check.coro(client); assert not sent             # held back
 asyncio.run(flow())
 print("ok")

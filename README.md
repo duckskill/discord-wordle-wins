@@ -60,7 +60,7 @@ without a window and starts it whenever you sign in. `Stop Bot.bat` turns that o
 | `/leaderboard` | This month's championship and weekly winners, or an earlier month you pick |
 | `/alltime` | Wordle points since the start, with weeks and months won |
 
-Each answer is a picture of the full leaderboard, then a video of the race that plays in the chat.
+Each answer shows the full leaderboard, and a few seconds later adds a video of the race.
 At noon on the Monday after a month's last Sunday, or when the bot is next started, it posts both for
 the month that ended. They
 go to the first chosen channel with "wordle" in its name. To change that, set `monthly_channel_id`

@@ -18,7 +18,9 @@ import datetime as dt
 import io
 import sys
 import time
+from functools import lru_cache
 
+import leaderboard
 import render
 import wordle
 
@@ -123,6 +125,11 @@ def current_month(games, today=None):
     return month if month in played or not played else played[-1]
 
 
+@lru_cache(maxsize=8)
+def drawn(cards):
+    return leaderboard.pngs(cards)
+
+
 class WordleBot(discord.Client):
     def __init__(self, config, token):
         super().__init__(intents=discord.Intents(guilds=True),
@@ -170,22 +177,24 @@ class WordleBot(discord.Client):
                 await interaction.followup.send(alltime_message(self.games, self.awards))
 
     async def show(self, send, month, words, headline="", posted=None):
-        """Send the full leaderboard, then the race once it is ready.
+        """Send the full leaderboard, then add the race to it once that is ready.
 
-        `words` is the leaderboard as text, used if the picture can't be made or sent.
+        `words` is the leaderboard as text, used if the pictures can't be made or sent. `posted` is
+        called as soon as the leaderboard is up, and marks the monthly winner's post.
         """
-        html = wordle.page_html(self.games, self.pictures, month, awards=self.awards)
-        name = f"wordle-{month or 'all-time'}"
+        kind = "winner" if posted else "month" if month else "alltime"
+        cards = tuple(leaderboard.cards(self.games, self.pictures, kind, month, self.awards))
+
+        def files(pictures):
+            return [discord.File(io.BytesIO(picture), leaderboard.picture_name(number),
+                                 description=card.alt)
+                    for number, (picture, card) in enumerate(zip(pictures, cards), 1)]
+
         try:
             async with self.rendering:
-                pages = await asyncio.to_thread(render.boards, html)
-            # The description is what screen readers say.
-            files = [discord.File(io.BytesIO(page), f"{name}-{number}.png",
-                                  description=words.replace("*", "")[:1024])
-                     for number, page in enumerate(pages[:10], 1)]
-            waiting = "-# The race is on its way."
-            message = await send(f"{headline}\n{waiting}".strip(), files=files, wait=True) \
-                if posted is None else await send(f"{headline}\n{waiting}", files=files)
+                pictures = await asyncio.to_thread(drawn, cards)
+            view = leaderboard.layout(cards, headline, "The race is on its way.")
+            message = await send(view=view, files=files(pictures), **({} if posted else {"wait": True}))
         except (render.Failed, discord.HTTPException) as problem:
             print(f"Couldn't show the leaderboard picture: {problem}")
             await send(words)
@@ -194,13 +203,25 @@ class WordleBot(discord.Client):
             return
         if posted:
             posted()
+        # Nothing below may raise: the leaderboard is up, and a retry would post it twice.
+        name = f"wordle-{month or 'all-time'}.mp4"
         try:
+            html = wordle.page_html(self.games, self.pictures, month, awards=self.awards)
             async with self.rendering:
                 video = await asyncio.to_thread(render.video, html)
-            await send(file=discord.File(video, f"{name}.mp4"))
-        except (render.Failed, discord.HTTPException) as problem:
+            try:
+                await message.edit(view=leaderboard.layout(cards, headline, video=name),
+                                   attachments=files(pictures) + [discord.File(video, name)])
+                return
+            except discord.HTTPException as problem:
+                print(f"Couldn't add the race to the leaderboard, so it goes below: {problem}")
+            await send(file=discord.File(video, name))
+        except Exception as problem:
             print(f"Couldn't send the race: {problem}")
-        await message.edit(content=headline or None)
+        try:
+            await message.edit(view=leaderboard.layout(cards, headline))
+        except Exception as problem:
+            print(f"Couldn't finish the leaderboard message: {problem}")
 
     def read_new(self):
         names = {str(c.id): c.name for c in self.get_all_channels()}
