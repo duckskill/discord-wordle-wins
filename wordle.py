@@ -443,10 +443,17 @@ def tally(data, config):
 
     def right_day(results):
         """How many days to move a summary back, judged by people's own posts of the same games."""
-        def misses(back):
-            return sum(own.get((puzzle - back, player_name(player)), guesses) != guesses
-                       for puzzle, player, guesses in results)
-        return 1 if misses(1) < misses(0) else 0
+        def agreement(back):
+            posted = [(own[puzzle - back, player_name(player)], guesses)
+                      for puzzle, player, guesses in results
+                      if (puzzle - back, player_name(player)) in own]
+            right = sum(mine == guesses for mine, guesses in posted)
+            return right, len(posted) - right
+
+        (right, wrong), (right_before, wrong_before) = agreement(0), agreement(1)
+        # One odd score isn't enough to move a day that nothing else points to.
+        better = right_before - wrong_before > right - wrong
+        return 1 if better and (right_before or wrong >= 2) else 0
 
     days, summaries, clashes = defaultdict(dict), defaultdict(dict), set()
     # Shares come last so a person's own post beats the app's summary of the same game.
