@@ -1,10 +1,11 @@
 """Draws the full leaderboard for Discord: a set of wide cards that stack in one message.
 
-    cards(games, pictures, "month", "2026-12")    one month so far, or an earlier one
+    cards(games, pictures, "month", "2026-12")    one month so far, or a finished one
     cards(games, pictures, "winner", "2026-12")   the post once a month's last week is over
     cards(games, pictures, "alltime")             everything, with the monthly winners
 
-`games` is every game from wordle.tally() and `pictures` comes from wordle.pictures_for().
+`games` is every game from wordle.tally() and `pictures` comes from wordle.pictures_for(). Pass the
+week_points setting as `awards`.
 pngs(cards) draws them, and layout(cards) is the Discord message that shows them. Discord shrinks
 tall pictures until nobody can read them, so the board is several wide cards, not one tall one.
 
@@ -53,14 +54,9 @@ class Card(NamedTuple):
     alt: str        # the same facts in words, for the picture's description in Discord
 
 
-def ranked(games):
-    """[(rank, player, totals)]. Equal points share a rank."""
-    rows, rank, last = [], 0, None
-    for position, (player, row) in enumerate(wordle.standings(games), 1):
-        if row["points"] != last:
-            rank, last = position, row["points"]
-        rows.append((rank, player, row))
-    return rows
+def placed(rows):
+    """Standings from wordle.py as (rank, player, row)."""
+    return [(row["rank"], row["player"], row) for row in rows]
 
 
 def number(value, word):
@@ -72,8 +68,14 @@ def name_size(player, normal, room):
     return max(24, min(normal, round(normal * room / max(1, len(player)))))
 
 
+def played(row):
+    return f"{row['played']:,} played, avg {average(row)}"
+
+
 def average(row):
-    return f"{row['guesses'] / row['solved']:.1f}" if row["solved"] else "–"
+    if not row["solved"]:
+        return "–"
+    return f"{row['average'] if 'average' in row else row['guesses'] / row['solved']:.1f}"
 
 
 # ---------- Pieces ----------
@@ -255,7 +257,7 @@ def top_card(rows, title, under, notes, season, pictures, party):
             f'<div class="name" style="font-size:{name_size(player, 34, 16)}px">{escape(player)}</div>'
             f'<div class="block" style="height:{height}px;--medal:{MEDALS[rank]}">'
             f'<div class="points">{row["points"]:,}<span>{"point" if row["points"] == 1 else "points"}'
-            f'</span></div><small>{notes(player, row)}</small></div></div>')
+            f'</span></div><small>{notes(row)}</small></div></div>')
     if len(steps) > 1:
         steps[0], steps[1] = steps[1], steps[0]         # second, first, third
     body = (scenery(season, TALLEST, title, confetti=party) + (rays() if party else "")
@@ -276,10 +278,10 @@ def points_bar(scores, most):
     return f'<div class="bar">{"".join(parts)}</div>'
 
 
-def won_badges(titles):
-    """A crown for each month won and a star for each week."""
-    return "".join(f"{icon}{titles.get(key, 0)}" for icon, key in ((CROWN, "months"), (STAR, "weeks"))
-                   if titles.get(key))
+def won_badges(row):
+    """How many months (crown) and weeks (star) someone won."""
+    return "".join(f"{icon}{row[key]}" for icon, key in
+                   ((CROWN, "months_won"), (STAR, "weeks_won")) if row[key])
 
 
 def list_card(rows, first, head, middle, season, pictures):
@@ -319,21 +321,25 @@ def winners_card(heading, won, season, pictures, rings, foot=""):
 
 
 def week_tiles(player, weeks):
-    """One tile per week with the championship points it gave."""
+    """One tile per week with the championship points it gave. Dots mean the week is still going."""
     out = []
     for week in weeks:
-        mine = next((row for row in week["rows"] if row[1] == player), None)
+        mine = next((row for row in week["standings"] if row["player"] == player), None)
         if not mine:
             out.append('<div class="week none"></div>')
-        elif not mine[3]:
+        elif not week["final"]:
+            out.append('<div class="week none">...</div>')
+        elif not mine["award"]:
             out.append('<div class="week zero">0</div>')
         else:
-            color = MEDALS.get(mine[0], GREEN)
-            out.append(f'<div class="week" style="background:{color};color:{INK}">{mine[3]}</div>')
+            color = MEDALS.get(mine["rank"], GREEN)
+            out.append(f'<div class="week" style="background:{color};color:{INK}">'
+                       f'{mine["award"]}</div>')
     return f'<div class="weeks">{"".join(out)}</div>'
 
 
-def span(start, end):
+def span(week):
+    start, end = dt.date.fromisoformat(week["start"]), dt.date.fromisoformat(week["end"])
     return f"{start:%b} {start.day} to " + (f"{end:%b} " if end.month != start.month else "") + str(end.day)
 
 
@@ -349,34 +355,33 @@ def split(rows):
     return groups
 
 
-def month_cards(games, month, season, party, pictures, today):
+def month_cards(games, month, season, party, pictures, awards, today):
     """Podium, each week's winner, then everyone's championship points week by week."""
-    weeks, rows = wordle.championship(games, month, today)
+    contest = wordle.championship(games, month, awards, today)
+    weeks, rows = contest["weeks"], placed(contest["standings"])
     if not rows:
         return []
     date = dt.date.fromisoformat(month + "-01")
-    # A month's weeks end on its Sundays, so it is settled once this week's Sunday is in a later one.
-    sunday = today + dt.timedelta(days=6 - today.weekday())
-    running = month >= sunday.isoformat()[:7]
-    names = [player for rank, player, row in rows if rank == 1 and row["points"]]
+    if not any(week["final"] for week in weeks):
+        return first_week_cards(weeks[-1], date, season, pictures)
+    names = contest["winners"]
     if party and names:
         under = f"{' & '.join(names)} {'wins' if len(names) == 1 else 'tie for'} {date:%B %Y}!"
     else:
         under = (f"{date.year} championship, {shown_players(rows)}, "
-                 + ("still going" if running else "final result"))
+                 + ("final result" if contest["final"] else "still going"))
     rings = ring_colors(rows)
 
-    def notes(_, row):
-        return (number(row["weeks_won"], "week") + " won" if row["weeks_won"]
-                else f"{row['played']:,} played, avg {average(row)}")
+    def notes(row):
+        return number(row["weeks_won"], "week") + " won" if row["weeks_won"] else played(row)
 
     made = [top_card(rows, f"{date:%B}", under, notes, season, pictures, party)]
-    won = [([player for rank, player, *_ in week["rows"] if rank == 1],
-            span(week["start"], week["end"]) + ("" if week["over"] else ", leading"),
-            week["rows"][0][2]) for week in weeks if week["rows"]]
-    scale = " ".join(str(points) for points in wordle.CHAMPIONSHIP_POINTS)
-    made.append(winners_card(f"{STAR}Weekly winners", won, season, pictures, rings,
-                             f"Most Wordle points wins. Top {len(wordle.CHAMPIONSHIP_POINTS)} get {scale}"))
+    won = [(week["winners"], span(week) + ("" if week["final"] else ", leading"),
+            week["standings"][0]["points"]) for week in weeks if week["winners"]]
+    if won:
+        scale = " ".join(str(points) for points in awards)
+        made.append(winners_card(f"{STAR}Weekly winners", won, season, pictures, rings,
+                                 f"Most Wordle points wins. Top {len(awards)} get {scale}"))
     head = ('<div class="head"><div class="left">Championship points</div><div class="weeks">'
             + "".join(f"<span>W{i}</span>" for i in range(1, len(weeks) + 1))
             + '</div><div class="total">Total</div></div>')
@@ -389,17 +394,30 @@ def month_cards(games, month, season, party, pictures, today):
     return made + list_cards(rows, head, middle, season, pictures, every=True)
 
 
-def alltime_cards(games, pictures, today):
+def first_week_cards(week, date, season, pictures):
+    """Before a month's first week is over nobody has championship points, so show the week."""
+    rows = placed(week["standings"])
+    monday = dt.date.fromisoformat(week["end"]) + dt.timedelta(days=1)
+    under = f"{date.year}, first week so far. Championship points start {monday:%b} {monday.day}"
+    head = ('<div class="head"><div class="left">Wordle points this week</div>'
+            '<div class="total">Points</div></div>')
+
+    def middle(player, row):
+        return (f'<div class="middle"><div class="line"><div class="name" style="font-size:'
+                f'{name_size(player, 36, 20)}px">{escape(player)}</div>'
+                f'<div class="stats">{played(row)}</div></div></div>')
+
+    return ([top_card(rows, f"{date:%B}", under, played, season, pictures, False)]
+            + list_cards(rows, head, middle, season, pictures, every=True))
+
+
+def alltime_cards(games, pictures, awards, today):
     """Podium, everyone's Wordle points, then the monthly winners."""
-    rows = ranked(games)
+    rows = placed(wordle.all_time(games, awards, today))
     first = dt.date.fromisoformat(games[0]["date"])
-    titles, rings = wordle.titles(games, today), ring_colors(rows)
-
-    def notes(player, row):
-        return won_badges(titles.get(player, {})) or f"{row['played']:,} played, avg {average(row)}"
-
     made = [top_card(rows, "All time", f"Since {first:%B %Y}, {shown_players(rows)}, "
-                     f"{number(len(games), 'puzzle')}", notes, ALL_TIME, pictures, False)]
+                     f"{number(len(games), 'puzzle')}", lambda row: won_badges(row) or played(row),
+                     ALL_TIME, pictures, False)]
     scores = {player: [game["scores"][player] for game in games if player in game["scores"]]
               for _, player, _ in rows}
     most = max(1, rows[0][2]["points"])
@@ -411,15 +429,16 @@ def alltime_cards(games, pictures, today):
     def middle(player, row):
         return (f'<div class="middle"><div class="line"><div class="name" style="font-size:'
                 f'{name_size(player, 36, 16)}px">{escape(player)}</div>'
-                f'<div class="won">{won_badges(titles.get(player, {}))}</div>'
-                f'<div class="stats">{row["played"]:,} played, avg {average(row)}</div></div>'
+                f'<div class="won">{won_badges(row)}</div>'
+                f'<div class="stats">{played(row)}</div></div>'
                 f'{points_bar(scores[player], most)}</div>')
 
     made += list_cards(rows, head, middle, ALL_TIME, pictures)
     won = [(one["winners"], wordle.month_name(one["month"]), one["points"])
-           for one in wordle.month_winners(games, today)[-12:][::-1]]
+           for one in wordle.month_winners(games, awards, today)[-12:][::-1]]
     if won:
-        made.append(winners_card(f"{CROWN}Monthly winners", won, ALL_TIME, pictures, rings))
+        made.append(winners_card(f"{CROWN}Monthly winners", won, ALL_TIME, pictures,
+                                 ring_colors(rows)))
     return made
 
 
@@ -443,15 +462,17 @@ def list_cards(rows, head, middle, season, pictures, every=False):
     return made
 
 
-def cards(games, pictures, kind="month", month=None, today=None):
+def cards(games, pictures, kind="month", month=None, awards=None, today=None):
     """The cards to send, top to bottom. Empty when nobody has a score."""
     today = today or dt.date.today()
+    awards = wordle.DEFAULT_CONFIG["week_points"] if awards is None else awards
     if not games:
         return []
     if kind == "alltime":
-        return alltime_cards(games, pictures, today)
-    month = month or today.isoformat()[:7]
-    return month_cards(games, month, SEASONS[int(month[5:])], kind == "winner", pictures, today)
+        return alltime_cards(games, pictures, awards, today)
+    month = month or wordle.sunday(today.isoformat()).isoformat()[:7]
+    return month_cards(games, month, SEASONS[int(month[5:])], kind == "winner", pictures,
+                       awards, today)
 
 
 # ---------- Pictures and the Discord message ----------
@@ -528,7 +549,7 @@ if __name__ == "__main__":
     folder.mkdir(exist_ok=True)
     sample, avatars = demo()
     for kind, month in (("month", "2026-12"), ("winner", "2026-11"), ("alltime", None)):
-        drawn = pngs(cards(sample, avatars, kind, month, dt.date(2026, 12, 28)))
+        drawn = pngs(cards(sample, avatars, kind, month, today=dt.date(2026, 12, 28)))
         for i, picture in enumerate(drawn, 1):
             (folder / f"{kind}-{i}.png").write_bytes(picture)
     print(f"Saved in {folder}")
