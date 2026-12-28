@@ -3,6 +3,7 @@
     python wordle.py            read new messages, then rebuild the results and animation
     python wordle.py --full     forget what was read and scan every message again
     python wordle.py --offline  rebuild from saved results without contacting Discord
+    python wordle.py --days     also list which Wordle day each app summary was counted for
     python wordle.py --demo     build a sample animation from made-up players
 
 Needs Python 3.9 or newer and nothing else. This program only reads messages. bot.py adds
@@ -36,6 +37,7 @@ CDN = "https://cdn.discordapp.com/"
 # View Channels, Read Message History, Send Messages, Attach Files
 INVITE_PERMISSIONS = 1024 + 65536 + 2048 + 32768
 DISCORD_EPOCH_MS = 1420070400000
+DATA_FORMAT = 2                          # a new number makes the next run read everything again
 WORDLE_DAY_ZERO = dt.date(2021, 6, 19)
 
 DEFAULT_CONFIG = {
@@ -54,6 +56,7 @@ DEFAULT_CONFIG = {
 SHARE = re.compile(r"\bWordle\s+#?(\d{1,3}(?:[.,\u00a0\u202f ]?\d{3})*)\b[^\w\n]{1,8}([1-6Xx])/6")
 # "(crown) 3/6: <@123> @Some Name"
 SUMMARY_LINE = re.compile(r"^[^\w\n]*([1-6Xx])/6\s*:\s*(.+)$", re.M)
+STREAK = re.compile(r"(\d[\d,]*)\W+day\W+streak", re.I)
 MENTION = re.compile(r"<@!?(\d+)>")
 
 
@@ -183,8 +186,8 @@ def parse(message, local_zone=None):
         rows = SUMMARY_LINE.findall(text)
         if not rows or "result" not in text.lower():
             return ("unread" if rows else None), []
-        # The Wordle app posts about the day before, usually soon after midnight somewhere. Going
-        # back 12 hours lands in that day; tally() corrects the ones it posts much later.
+        # Summaries don't say which puzzle they are for, so this is only a first guess.
+        # summary_days() works it out once every message is known.
         puzzle = puzzle_for((posted.astimezone(local_zone) - dt.timedelta(hours=12)).date())
         results = []
         for score, names in rows:
@@ -209,6 +212,15 @@ def parse(message, local_zone=None):
 
 
 # ---------- Setup and scanning ----------
+
+def saved_data(full=False):
+    """What was read before, or a clean start if it was saved without the details used now."""
+    data = {} if full else load(DATA_FILE, {})
+    if data.get("format") != DATA_FORMAT:
+        data = {}
+    return {"format": DATA_FORMAT, "read_up_to": {}, "messages": {}, "people": {}, "skipped": {},
+            **data}
+
 
 def load(path, default):
     return json.loads(path.read_text("utf-8")) if path.exists() else default
@@ -361,7 +373,10 @@ def scan(discord, config, channel_names, data, show=True):
                     kind, results = parse(message)
                     if results:
                         mine["found"] += 1
-                        data["messages"][message["id"]] = {"kind": kind, "results": results}
+                        streak = STREAK.search(message_text(message))
+                        data["messages"][message["id"]] = {
+                            "kind": kind, "results": results, "channel": channel,
+                            "streak": int(streak[1].replace(",", "")) if streak else None}
                         if kind == "share":
                             remember(data, message["author"])
                         for user in message.get("mentions") or []:
@@ -418,8 +433,77 @@ def scan(discord, config, channel_names, data, show=True):
 
 # ---------- Tallying ----------
 
-def tally(data, config):
+def summary_days(messages, own, local_zone=None):
+    """Work out which puzzle each of the app's daily summaries is for.
+
+    `messages` are (id, channel, streak, {player: guesses}); `own` has people's own posts, which
+    do carry the puzzle number, as {(puzzle, player): guesses}. Returns {id: (puzzle, sure)}.
+
+    Every possible day gets a penalty from three clues, and the cheapest run of days wins:
+    - When it was posted. A summary normally comes soon after its day ends.
+    - Whether its scores match what people posted themselves.
+    - The summaries around it in the same channel. Each is a later puzzle than the one before,
+      and the group's streak goes up by one a day.
+    A day is sure when every other choice is clearly worse.
+    """
+    def time_penalty(message_id, puzzle):
+        posted = sent_at(message_id).astimezone(local_zone).replace(tzinfo=None)
+        ended = dt.datetime.combine(day_of(puzzle) + dt.timedelta(days=1), dt.time())
+        hours = (posted - ended).total_seconds() / 3600
+        if hours < 0:           # over already only for people further east
+            return -hours / 4
+        return max(0, hours - 12) / 6 + max(0, hours - 24) / 4
+
+    def score_penalty(scores, puzzle):
+        known = [(own[puzzle, player], guesses) for player, guesses in scores.items()
+                 if (puzzle, player) in own]
+        return sum(-1.2 if mine == guesses else 3 for mine, guesses in known)
+
+    def step_penalty(before, after, streak_before, streak_after):
+        gap = after - before
+        if gap < 1:
+            return 6
+        if not streak_before or not streak_after:
+            return 0
+        restarted = streak_after < gap
+        return 0 if restarted or gap == streak_after - streak_before else 6
+
+    channels = defaultdict(list)
+    for message_id, channel, streak, scores in messages:
+        first = puzzle_for(sent_at(message_id).astimezone(local_zone).date())
+        channels[channel].append((int(message_id), streak, {
+            puzzle: time_penalty(message_id, puzzle) + score_penalty(scores, puzzle)
+            for puzzle in range(first - 2, first + 1)
+            if time_penalty(message_id, puzzle) <= 3}))
+
+    chosen = {}
+    for run in channels.values():
+        run.sort(key=lambda item: item[0])
+
+        def cheapest(run, backwards):
+            """For each summary and day, the lowest penalty of everything before it."""
+            totals = [dict.fromkeys(run[0][2], 0)]
+            for (_, streak_a, days_a), (_, streak_b, days_b) in zip(run, run[1:]):
+                totals.append({b: min(
+                    totals[-1][a] + days_a[a] + (step_penalty(b, a, streak_b, streak_a) if backwards
+                                                 else step_penalty(a, b, streak_a, streak_b))
+                    for a in days_a) for b in days_b})
+            return totals
+
+        ahead, behind = cheapest(run, False), cheapest(run[::-1], True)[::-1]
+        for (message_id, _, days), before, after in zip(run, ahead, behind):
+            ranking = sorted((before[puzzle] + days[puzzle] + after[puzzle], -puzzle)
+                             for puzzle in days)
+            sure = len(ranking) == 1 or ranking[1][0] - ranking[0][0] >= 1.5
+            chosen[str(message_id)] = (-ranking[0][1], sure)
+    return chosen
+
+
+def tally(data, config, local_zone=None):
     """Merge duplicate posts and work out who won each day.
+
+    People's own posts count for the puzzle number in them, whenever they were posted. If someone
+    posts a puzzle twice, the first post counts.
 
     Returns the games, days with clashing summaries, and the user id behind each name.
     """
@@ -453,33 +537,23 @@ def tally(data, config):
         ids[name] = player
         return name
 
-    own = {(puzzle, player_name(player)): guesses for message in data["messages"].values()
+    newest_first = sorted(data["messages"].items(), key=lambda item: -int(item[0]))
+    own = {(puzzle, player_name(player)): guesses for _, message in newest_first
            if message["kind"] == "share" for puzzle, player, guesses in message["results"]}
+    summaries = [(message_id, message.get("channel"), message.get("streak"),
+                  {player_name(player): guesses for _, player, guesses in message["results"]})
+                 for message_id, message in newest_first if message["kind"] == "summary"]
 
-    def right_day(results):
-        """How many days to move a summary back, judged by people's own posts of the same games."""
-        def agreement(back):
-            posted = [(own[puzzle - back, player_name(player)], guesses)
-                      for puzzle, player, guesses in results
-                      if (puzzle - back, player_name(player)) in own]
-            right = sum(mine == guesses for mine, guesses in posted)
-            return right, len(posted) - right
-
-        (right, wrong), (right_before, wrong_before) = agreement(0), agreement(1)
-        # Move it only if a score contradicts the usual day and there is more to go on than that.
-        better = right_before - wrong_before > right - wrong
-        return 1 if better and wrong and (right_before or wrong >= 2) else 0
-
-    days, summaries, clashes = defaultdict(dict), defaultdict(dict), set()
-    # Shares come last so a person's own post beats the app's summary of the same game.
-    for _, message in sorted(data["messages"].items(),
-                             key=lambda item: (item[1]["kind"] == "share", -int(item[0]))):
-        back = right_day(message["results"]) if message["kind"] == "summary" else 0
-        for puzzle, player, guesses in message["results"]:
-            puzzle, name = puzzle - back, player_name(player)
-            if message["kind"] == "summary" and summaries[puzzle].setdefault(name, guesses) != guesses:
+    days, clashes, unsure = defaultdict(dict), set(), set()
+    for message_id, (puzzle, sure) in summary_days(summaries, own, local_zone).items():
+        scores = next(s[3] for s in summaries if s[0] == message_id)
+        if not sure:
+            unsure.add(puzzle)
+        for name, guesses in scores.items():
+            if days[puzzle].setdefault(name, guesses) != guesses:
                 clashes.add(puzzle)
-            days[puzzle][name] = guesses
+    for (puzzle, name), guesses in own.items():     # someone's own post beats the app's summary
+        days[puzzle][name] = guesses
 
     games = []
     for puzzle in sorted(days):
@@ -488,7 +562,7 @@ def tally(data, config):
         contested = len(scores) >= config["min_players_for_a_win"]
         winners = sorted(p for p, g in scores.items() if g == best and best < 7 and contested)
         games.append({"puzzle": puzzle, "date": day_of(puzzle).isoformat(),
-                      "scores": scores, "winners": winners})
+                      "scores": scores, "winners": winners, "sure": puzzle not in unsure})
     return games, clashes, ids
 
 
@@ -703,11 +777,31 @@ def demo_pictures():
     return pictures
 
 
+def show_days(data, config):
+    """List every app summary with the day it was counted for and the evidence, without names."""
+    games = {game["puzzle"]: game for game in tally(data, config)[0]}
+    shares = [m for m in data["messages"].values() if m["kind"] == "share"]
+    own = {(puzzle, player): guesses for m in shares for puzzle, player, guesses in m["results"]}
+    summaries = [(i, m.get("channel"), m.get("streak"),
+                  {player: guesses for _, player, guesses in m["results"]})
+                 for i, m in data["messages"].items() if m["kind"] == "summary"]
+    chosen = summary_days(summaries, own)
+    print(f"\n{len(shares)} own posts, each counted for the puzzle number in it.\n"
+          f"{len(summaries)} app summaries:\n{'posted':18}{'streak':>7}  counted for      "
+          "own posts of that day that agree / disagree")
+    for message_id, _, streak, scores in sorted(summaries, key=lambda item: int(item[0])):
+        puzzle, sure = chosen[message_id]
+        same = [own[puzzle, p] == g for p, g in scores.items() if (puzzle, p) in own]
+        print(f"{sent_at(message_id).astimezone():%Y-%m-%d %H:%M}  {streak or '-':>7}  "
+              f"{day_of(puzzle)}  {'    ' if sure else ' ?  '}{sum(same)} / {len(same) - sum(same)}")
+    first, last = min(games), max(games)
+    missing = [day_of(p).isoformat() for p in range(first, last) if p not in games]
+    print(f"Days with no results at all: {', '.join(missing) or 'none'}")
+
+
 def report(args):
     config = {**DEFAULT_CONFIG, **load(CONFIG_FILE, {})}
-    data = {"read_up_to": {}, "messages": {}, "people": {}, "skipped": {}}
-    if args.offline or not args.full:
-        data.update(load(DATA_FILE, {}))
+    data = load(DATA_FILE, saved_data()) if args.offline else saved_data(args.full)
     if not args.offline:
         discord, channel_names = connect(config)
         scan(discord, config, channel_names, data)
@@ -736,6 +830,11 @@ def report(args):
             if row["points"]:
                 print(f"  {row['rank']:>3}. {row['player'][:23]:24}{row['points']:>4}"
                       f"{row['weeks_won']:>4} weeks won")
+    if args.days:
+        show_days(data, config)
+    unsure = [game["date"] for game in games if not game["sure"]]
+    if unsure:
+        print(f"\nThe day is a best guess for {len(unsure)} app summaries: {', '.join(unsure)}")
     late = sum(s["why"] == "late" for s in data["skipped"].values())
     unread = len(data["skipped"]) - late
     if late:
@@ -753,6 +852,7 @@ def main():
     parser = argparse.ArgumentParser(description="Count Wordle wins from a Discord server.")
     parser.add_argument("--full", action="store_true", help="scan every message again")
     parser.add_argument("--offline", action="store_true", help="rebuild from saved results")
+    parser.add_argument("--days", action="store_true", help="show how each summary got its day")
     parser.add_argument("--demo", action="store_true", help="sample animation, made-up players")
     parser.add_argument("--no-open", action="store_true", help="don't open the animation")
     args = parser.parse_args()

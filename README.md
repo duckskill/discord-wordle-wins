@@ -37,6 +37,7 @@ After that, each run reads only new messages.
 | Command | What it does |
 |---|---|
 | `python wordle.py` | Read new messages, then rebuild the results and animation |
+| `python wordle.py --days` | Also list which day each app summary was counted for |
 | `python wordle.py --full` | Scan every message again |
 | `python wordle.py --offline` | Rebuild from saved results |
 | `python wordle.py --demo` | Build the sample animation |
@@ -85,6 +86,11 @@ tied, whoever won more weeks takes it, and otherwise it's shared.
 
 A game that appears in both a person's post and the app's daily summary counts once. Old puzzles from
 the archive are left out.
+
+**Which day a score counts for:** a person's own post has the puzzle number in it, so that decides,
+whatever time or time zone they posted from. The app's daily summaries have no number. Their day comes
+from the group's streak, the summaries before and after, scores people also posted themselves, and the
+time. If those don't settle it, the program says the day is a best guess.
 
 ## Settings
 

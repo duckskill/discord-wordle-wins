@@ -204,18 +204,17 @@ class WordleBot(discord.Client):
 
     def read_new(self):
         names = {str(c.id): c.name for c in self.get_all_channels()}
-        data = {"read_up_to": {}, "messages": {}, "people": {}, "skipped": {}}
         fresh = True
         try:
             with wordle.OneAtATime():
-                data.update(wordle.load(wordle.DATA_FILE, {}))
+                data = wordle.saved_data()
                 found = wordle.scan(self.rest, self.config, names, data, show=False)
                 games, _, ids = wordle.tally(data, self.config)
                 if games and (found or not self.pictures):
                     self.pictures = wordle.pictures_for(games, data, ids)
                     wordle.write_outputs(games, "wordle_wins", self.pictures, awards=self.awards)
         except wordle.Busy:             # "Update Wordle" is running, so use what is saved
-            data.update(wordle.load(wordle.DATA_FILE, {}))
+            data = wordle.saved_data()
             games, fresh = wordle.tally(data, self.config)[0], False
         return games, fresh
 

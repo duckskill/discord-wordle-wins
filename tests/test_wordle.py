@@ -39,14 +39,39 @@ assert g[0]["winners"]==["Name 3"] and g[0]["scores"]=={"Name 1":3,"Name 2":3,"N
 b=len(data["messages"]); store["w"].append(msg(f"Wordle {n+1} 4/6",d+dt.timedelta(days=1),"1"))
 w.scan(F(),c,{},data); assert len(data["messages"])==b+1 and len(w.tally(data,c)[0])==2
 assert data["people"]["4"]["picture"]=="embed/avatars/0.png" and ids["Name 1"]=="1"
-# a summary posted late in the day is moved back when people's own posts say so
-M=lambda k,*rs:{"kind":k,"results":[list(x) for x in rs]}
-late={"people":{},"messages":{"1":M("share",(10,"@a",7)),"2":M("share",(11,"@a",5)),"3":M("summary",(11,"@a",7),(11,"@b",2)),"4":M("summary",(11,"@a",5),(11,"@b",4))}}
-lg,lc,_=w.tally(late,w.DEFAULT_CONFIG)
-assert [(x["puzzle"],x["scores"]) for x in lg]==[(10,{"a":7,"b":2}),(11,{"a":5,"b":4})] and not lc
-# but not when nothing contradicts its usual day
-calm={"people":{},"messages":{"1":M("share",(10,"@a",4),(10,"@b",3)),"2":M("share",(11,"@a",4)),"3":M("summary",(11,"@a",4),(11,"@b",3))}}
-assert [x["puzzle"] for x in w.tally(calm,w.DEFAULT_CONFIG)[0]]==[10,11] and w.tally(calm,w.DEFAULT_CONFIG)[0][1]["scores"]=={"a":4,"b":3}
+# which day a result counts for
+N=w.puzzle_for(dt.date(2026,10,12))          # a Monday
+def at(day,hour,minute=0): return dt.datetime(2026,10,day,hour,minute,tzinfo=E)
+def day(posts,zone=E):
+    """Tally posts written as (kind, when, scores[, streak or puzzle day])."""
+    m={}
+    for i,(kind,when,scores,extra) in enumerate(posts):
+        key=str(w.snowflake(when)+i); puzzle=N+extra-12 if kind=="share" else 0
+        m[key]={"kind":kind,"channel":"c","streak":extra if kind=="summary" else None,"results":[[puzzle,"@"+p,g] for p,g in scores.items()]}
+    return {x["date"][-2:]:(x["scores"],x["sure"]) for x in w.tally({"people":{},"messages":m},w.DEFAULT_CONFIG,zone)[0]}
+# the number in someone's own post decides, whatever the clock says, and the first post counts
+assert day([("share",at(13,0,20),{"a":3},12),("share",at(12,21),{"b":2},13),("share",at(13,9),{"a":5},12)])=={"12":({"a":3},True),"13":({"b":2},True)}
+t=dt.datetime(2026,10,13,2,tzinfo=U)         # still the 12th in New York, already the 13th in Sydney
+for day_shift in (0,1): assert w.parse(msg(f"Wordle {N+day_shift:,} 4/6",t))==("share",[[N+day_shift,"1",4]])
+# a normal night, and one summary posted hours late
+assert day([("summary",at(13,0,5),{"a":3},4),("summary",at(14,0,5),{"a":4},5)])=={"12":({"a":3},True),"13":({"a":4},True)}
+assert day([("summary",at(13,0,5),{"a":3},4),("summary",at(14,20,0),{"a":4},5),("summary",at(15,0,5),{"a":2},6)])=={"12":({"a":3},True),"13":({"a":4},True),"14":({"a":2},True)}
+# without a streak, the neighbors still rule out counting two summaries for one day
+assert day([("summary",at(14,20,0),{"a":4},None),("summary",at(15,0,5),{"a":2},None)])["13"]==({"a":4},True)
+# posted the evening before, because the day ended earlier further east
+assert day([("summary",at(12,19,5),{"a":3},4),("summary",at(13,19,5),{"a":4},5),("share",at(12,10),{"a":3},12)])=={"12":({"a":3},True),"13":({"a":4},True)}
+# nobody played on the 13th: the streak starts again, and the empty day stays empty
+assert day([("summary",at(13,0,5),{"a":3},4),("summary",at(15,0,5),{"a":4},1)])=={"12":({"a":3},True),"14":({"a":4},True)}
+# own posts settle a late summary, and beat it where they differ
+assert day([("share",at(13,9),{"a":7},13),("share",at(14,9),{"a":5},14),("summary",at(14,18),{"a":7,"b":2},None)])=={"13":({"a":7,"b":2},True),"14":({"a":5},True)}
+# nothing to go on: a guess, and marked as one
+assert day([("summary",at(14,19),{"a":4},None)])["13"][1] is False
+# summer time ending doesn't move a day
+if sys.platform!="win32":
+    import zoneinfo; assert list(day([("summary",dt.datetime(2026,11,2,5,5,tzinfo=U),{"a":4},None)],zoneinfo.ZoneInfo("America/New_York")))==["01"]
+# results saved by an older version are read again
+w.DATA_FILE.write_text('{"messages": {"1": {}}, "read_up_to": {"g": "5"}}'); assert w.saved_data()["messages"]=={}
+w.save(w.DATA_FILE,{**w.saved_data(),"read_up_to":{"g":"5"}}); assert w.saved_data()["read_up_to"]=={"g":"5"} and w.saved_data(True)["read_up_to"]=={}
 # points, months, ties
 G=lambda date,**s:{"date":date,"puzzle":1,"scores":s,"winners":[]}
 assert w.sunday("2026-12-27")==w.sunday("2026-12-21")==dt.date(2026,12,27) and w.sunday("2026-12-28")==dt.date(2027,1,3)
