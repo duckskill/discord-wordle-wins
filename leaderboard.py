@@ -1,7 +1,7 @@
 """Draws the full leaderboard for Discord: a set of wide cards that stack in one message.
 
     cards(games, pictures, "month", "2026-12")    one month so far, or an earlier one
-    cards(games, pictures, "winner", "2026-12")   the post after a month ends
+    cards(games, pictures, "winner", "2026-12")   the post once a month's last week is over
     cards(games, pictures, "alltime")             everything, with the monthly winners
 
 `games` is every game from wordle.tally() and `pictures` comes from wordle.pictures_for().
