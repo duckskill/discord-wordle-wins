@@ -39,6 +39,11 @@ assert g[0]["winners"]==["Name 3"] and g[0]["scores"]=={"Name 1":3,"Name 2":3,"N
 b=len(data["messages"]); store["w"].append(msg(f"Wordle {n+1} 4/6",d+dt.timedelta(days=1),"1"))
 w.scan(F(),c,{},data); assert len(data["messages"])==b+1 and len(w.tally(data,c)[0])==2
 assert data["people"]["4"]["picture"]=="embed/avatars/0.png" and ids["Name 1"]=="1"
+# a summary posted late in the day is moved back when people's own posts say so
+M=lambda k,*rs:{"kind":k,"results":[list(x) for x in rs]}
+late={"people":{},"messages":{"1":M("share",(10,"@a",7)),"2":M("share",(11,"@a",5)),"3":M("summary",(11,"@a",7),(11,"@b",2)),"4":M("summary",(11,"@a",5),(11,"@b",4))}}
+lg,lc,_=w.tally(late,w.DEFAULT_CONFIG)
+assert [(x["puzzle"],x["scores"]) for x in lg]==[(10,{"a":7,"b":2}),(11,{"a":5,"b":4})] and not lc
 # points, months, ties
 G=lambda date,**s:{"date":date,"puzzle":1,"scores":s,"winners":[]}
 gs=[G("2026-11-30",a=1,b=7),G("2026-12-01",a=6,b=3),G("2026-12-02",a=3)]

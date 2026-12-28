@@ -11,8 +11,9 @@ Discord's Wordle app.
 - `bot.py` is optional. While it runs, it answers `/leaderboard` and `/alltime` in Discord, and
   posts the winner after each month ends.
 
-**Status:** new. It has been tested on made-up messages, but not yet checked against real posts from
-Discord's Wordle app, so counts may be off until that is done.
+**Status:** checked against one server's real results. The Wordle app's daily posts are read as covering
+the day before they appear, so a day can occasionally be off by one. People's own posts are used to
+correct that.
 
 To see the animation with made-up players, download `demo.html` and open it.
 

@@ -168,8 +168,8 @@ def parse(message, local_zone=None):
         rows = SUMMARY_LINE.findall(text)
         if not rows or "result" not in text.lower():
             return ("unread" if rows else None), []
-        # The Wordle app posts just after midnight about the day that ended. Going back 12 hours
-        # lands in that day even if the server's midnight is not this computer's midnight.
+        # The Wordle app posts about the day before, usually soon after midnight somewhere. Going
+        # back 12 hours lands in that day; tally() corrects the ones it posts much later.
         puzzle = puzzle_for((posted.astimezone(local_zone) - dt.timedelta(hours=12)).date())
         results = []
         for score, names in rows:
@@ -438,14 +438,26 @@ def tally(data, config):
         ids[name] = player
         return name
 
-    days, summaries = defaultdict(dict), defaultdict(int)
+    own = {(puzzle, player_name(player)): guesses for message in data["messages"].values()
+           if message["kind"] == "share" for puzzle, player, guesses in message["results"]}
+
+    def right_day(results):
+        """How many days to move a summary back, judged by people's own posts of the same games."""
+        def misses(back):
+            return sum(own.get((puzzle - back, player_name(player)), guesses) != guesses
+                       for puzzle, player, guesses in results)
+        return 1 if misses(1) < misses(0) else 0
+
+    days, summaries, clashes = defaultdict(dict), defaultdict(dict), set()
     # Shares come last so a person's own post beats the app's summary of the same game.
     for _, message in sorted(data["messages"].items(),
                              key=lambda item: (item[1]["kind"] == "share", -int(item[0]))):
-        if message["kind"] == "summary":
-            summaries[message["results"][0][0]] += 1
+        back = right_day(message["results"]) if message["kind"] == "summary" else 0
         for puzzle, player, guesses in message["results"]:
-            days[puzzle][player_name(player)] = guesses
+            puzzle, name = puzzle - back, player_name(player)
+            if message["kind"] == "summary" and summaries[puzzle].setdefault(name, guesses) != guesses:
+                clashes.add(puzzle)
+            days[puzzle][name] = guesses
 
     games = []
     for puzzle in sorted(days):
@@ -455,7 +467,6 @@ def tally(data, config):
         winners = sorted(p for p, g in scores.items() if g == best and best < 7 and contested)
         games.append({"puzzle": puzzle, "date": day_of(puzzle).isoformat(),
                       "scores": scores, "winners": winners})
-    clashes = [puzzle for puzzle, count in summaries.items() if count > 1]
     return games, clashes, ids
 
 
@@ -597,8 +608,8 @@ def report(args):
         print(f"\n{unread} bot messages had scores in a layout this doesn't know. "
               "They are under 'skipped' in data.json.")
     if clashes:
-        print(f"\n{len(clashes)} days had more than one app summary, so their dates may be off "
-              "by one: " + ", ".join(day_of(p).isoformat() for p in sorted(clashes)[:10]))
+        print(f"\n{len(clashes)} days have app summaries that disagree, so their scores may be "
+              "off: " + ", ".join(day_of(p).isoformat() for p in sorted(clashes)[:10]))
     return page
 
 
