@@ -47,12 +47,15 @@ def day(posts,zone=E):
     m={}
     for i,(kind,when,scores,extra) in enumerate(posts):
         key=str(w.snowflake(when)+i); puzzle=N+extra-12 if kind=="share" else 0
-        m[key]={"kind":kind,"channel":"c","streak":extra if kind=="summary" else None,"results":[[puzzle,"@"+p,g] for p,g in scores.items()]}
+        m[key]={"kind":kind,"channel":"c","streak":extra if kind=="summary" else None,"results":[[puzzle,p if kind=="share" else "@"+p,g] for p,g in scores.items()]}
     return {x["date"][-2:]:(x["scores"],x["sure"]) for x in w.tally({"people":{},"messages":m},w.DEFAULT_CONFIG,zone)[0]}
 # the number in someone's own post decides, whatever the clock says, and the first post counts
 assert day([("share",at(13,0,20),{"a":3},12),("share",at(12,21),{"b":2},13),("share",at(13,9),{"a":5},12)])=={"12":({"a":3},True),"13":({"b":2},True)}
 t=dt.datetime(2026,10,13,2,tzinfo=U)         # still the 12th in New York, already the 13th in Sydney
 for day_shift in (0,1): assert w.parse(msg(f"Wordle {N+day_shift:,} 4/6",t))==("share",[[N+day_shift,"1",4]])
+# until noon the next day; after that only the app's summary counts
+assert day([("share",at(13,11,59),{"a":3},12),("share",at(13,12,1),{"b":2},12)])=={"12":({"a":3},True)}
+assert day([("share",at(13,13),{"a":3},12),("summary",at(13,14),{"a":3},None)])["12"][0]=={"a":3}
 # a normal night, and one summary posted hours late
 assert day([("summary",at(13,0,5),{"a":3},4),("summary",at(14,0,5),{"a":4},5)])=={"12":({"a":3},True),"13":({"a":4},True)}
 assert day([("summary",at(13,0,5),{"a":3},4),("summary",at(14,20,0),{"a":4},5),("summary",at(15,0,5),{"a":2},6)])=={"12":({"a":3},True),"13":({"a":4},True),"14":({"a":2},True)}
@@ -107,4 +110,14 @@ for saved,start,expect in [("5","2025-01-01","2025-01-01"),(None,"2025-01-01","2
     asked=[]; data["read_up_to"]={"g":saved} if saved else {}
     w.scan(Asked(),{**c,"channel_ids":["g"],"start_date":start},{},data)
     assert asked==[w.snowflake(dt.datetime.fromisoformat(expect+"T00:00+00:00")) if expect else int(saved)]
+# a new profile picture or name is noticed without any new score
+class Changed(F):
+    picture="old"
+    def get(s,p):
+        if "/messages" in p: return []
+        u=p.split("/")[-1]; return {"user":{"id":u,"username":"u"+u,"avatar":s.picture},"nick":None}
+f=Changed(); one={**w.saved_data(True),"messages":{"1":{"kind":"share","results":[[1,"7",3]],"channel":"g"}}}; g1={**c,"channel_ids":["g"]}
+w.scan(f,g1,{},one,show=False); assert w.scan(f,g1,{},one,show=False)==0
+f.picture="new"; assert w.scan(f,g1,{},one,show=False,recheck=False)==0 and w.scan(f,g1,{},one,show=False)==1
+assert one["people"]["7"]["picture"]=="avatars/7/new.png"
 print("ok")

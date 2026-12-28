@@ -23,9 +23,10 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 TOKEN_FILE = HERE / "bot_token.txt"      # secret: never share this file
@@ -36,8 +37,10 @@ API = "https://discord.com/api/v10"
 CDN = "https://cdn.discordapp.com/"
 # View Channels, Read Message History, Send Messages, Attach Files
 INVITE_PERMISSIONS = 1024 + 65536 + 2048 + 32768
+POST_UNTIL = 12                          # hours after a puzzle's day that own posts still count
+REREAD_DAYS = 3                          # how far back edits and deletions are noticed
 DISCORD_EPOCH_MS = 1420070400000
-DATA_FORMAT = 2                          # a new number makes the next run read everything again
+DATA_FORMAT = 3                          # a new number makes the next run read everything again
 WORDLE_DAY_ZERO = dt.date(2021, 6, 19)
 
 DEFAULT_CONFIG = {
@@ -56,6 +59,7 @@ DEFAULT_CONFIG = {
 SHARE = re.compile(r"\bWordle\s+#?(\d{1,3}(?:[.,\u00a0\u202f ]?\d{3})*)\b[^\w\n]{1,8}([1-6Xx])/6")
 # "(crown) 3/6: <@123> @Some Name"
 SUMMARY_LINE = re.compile(r"^[^\w\n]*([1-6Xx])/6\s*:\s*(.+)$", re.M)
+QUOTED = re.compile(r"^>>> .*|^> [^\n]*", re.M | re.S)
 STREAK = re.compile(r"(\d[\d,]*)\W+day\W+streak", re.I)
 MENTION = re.compile(r"<@!?(\d+)>")
 
@@ -199,16 +203,27 @@ def parse(message, local_zone=None):
         return "summary", results
 
     results, late = [], False
-    for number, score in SHARE.findall(text):
+    for number, score in SHARE.findall(QUOTED.sub("", text)):
         puzzle = int(re.sub(r"\D", "", number))
-        # Skip archive games: the puzzle must be about as old as the message.
-        if abs(puzzle - puzzle_for(posted.date())) > 2:
+        # Skip archive games. Puzzles start up to a day ahead of UTC in the far east.
+        if not -2 <= puzzle - puzzle_for(posted.date()) <= 1:
             late = True
             continue
         results.append([puzzle, message["author"]["id"], 7 if score in "Xx" else int(score)])
     if results:
         return "share", results
     return ("late" if late else None), []
+
+
+def entry_for(message, channel=None):
+    """What to save about a message with results: (kind, entry), or (kind, None) without any."""
+    kind, results = parse(message)
+    if not results:
+        return kind, None
+    streak = STREAK.search(message_text(message)) if kind == "summary" else None
+    return kind, {"kind": kind, "results": results, "channel": channel,
+                  "author": message["author"]["id"],
+                  "streak": int(streak[1].replace(",", "")) if streak else None}
 
 
 # ---------- Setup and scanning ----------
@@ -328,6 +343,13 @@ def remember(data, user, nick=None):
                        ("global", user.get("global_name")), ("nick", nick)):
         if value:
             names[key] = value
+            # App summaries sometimes only have a plain name, so remember who used it when.
+            seen = names.setdefault("used", {}).setdefault(value.casefold(), [time.time()] * 2)
+            seen[1] = time.time()
+
+
+def shown_profile(names):
+    return [names.get(key) for key in ("nick", "global", "username", "picture")]
 
 
 def start_of(config):
@@ -339,10 +361,15 @@ def start_of(config):
     return snowflake(dt.datetime.combine(day, dt.time(), dt.timezone.utc))
 
 
-def scan(discord, config, channel_names, data, show=True):
-    """Read what is new in every channel at the same time. Returns how many messages had results."""
+def scan(discord, config, channel_names, data, show=True, recheck=True):
+    """Read every channel at the same time. Returns how much is new or changed.
+
+    `recheck` also reads the last few days again, to notice edited and deleted messages, and looks
+    for new names and profile pictures.
+    """
     start, lock, stop = start_of(config), threading.Lock(), threading.Event()
-    status = {}
+    recent = snowflake(dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=REREAD_DAYS))
+    status, unreadable = {}, []
 
     def label(channel):
         return "#" + channel_names.get(channel, channel)
@@ -355,28 +382,30 @@ def scan(discord, config, channel_names, data, show=True):
 
     def read_channel(channel):
         # Carry on from last time, or jump ahead if the start date is later than that.
-        after = str(max(int(data["read_up_to"].get(channel, 0)), start))
-        mine = status[channel]
+        done = int(data["read_up_to"].get(channel, 0))
+        first = max(min(done, recent) if recheck else done, start)
+        after, mine, kept = str(first), status[channel], set()
         while not stop.is_set():
             try:
                 page = discord.get(f"/channels/{channel}/messages?limit=100&after={after}")
             except urllib.error.HTTPError as error:
-                if error.code in (403, 404):
-                    raise Stop(f"The bot can't read {label(channel)}. In that channel's permissions, "
-                               "give it 'View Channel' and 'Read Message History', then run this "
-                               "again.")
-                raise
+                if error.code not in (403, 404):
+                    raise
+                with lock:
+                    mine["at"] = "can't be read"
+                    unreadable.append(
+                        f"The bot can't read {label(channel)}. If it still exists, give the bot 'View "
+                        "Channel' and 'Read Message History' in that channel's permissions.")
+                return
             if not page:
                 break
             with lock:
                 for message in page:
-                    kind, results = parse(message)
-                    if results:
-                        mine["found"] += 1
-                        streak = STREAK.search(message_text(message))
-                        data["messages"][message["id"]] = {
-                            "kind": kind, "results": results, "channel": channel,
-                            "streak": int(streak[1].replace(",", "")) if streak else None}
+                    kind, entry = entry_for(message, channel)
+                    if entry:
+                        kept.add(message["id"])
+                        mine["found"] += data["messages"].get(message["id"]) != entry
+                        data["messages"][message["id"]] = entry
                         if kind == "share":
                             remember(data, message["author"])
                         for user in message.get("mentions") or []:
@@ -388,11 +417,17 @@ def scan(discord, config, channel_names, data, show=True):
                 after = max((m["id"] for m in page), key=int)
                 mine["read"] += len(page)
                 mine["at"] = f"{sent_at(after):%b %Y}"
-                data["read_up_to"][channel] = after
+                data["read_up_to"][channel] = str(max(int(after), done))
                 if mine["read"] % 2000 < 100:
                     save(DATA_FILE, data)
                 show_status()
         with lock:
+            if not stop.is_set():       # everything after `first` was read, so the rest is gone
+                gone = [i for i, m in data["messages"].items()
+                        if m["channel"] == channel and int(i) > first and i not in kept]
+                for message_id in gone:
+                    del data["messages"][message_id]
+                mine["found"] += len(gone)
             mine["at"] = "stopped" if stop.is_set() else "done"
             show_status()
 
@@ -410,10 +445,16 @@ def scan(discord, config, channel_names, data, show=True):
     if show:
         print()
 
+    if unreadable and len(unreadable) == len(status):
+        raise Stop("\n".join(unreadable))
+    for problem in unreadable:
+        print(problem)
+
     found = sum(s["found"] for s in status.values())
     ids = {r[1] for m in data["messages"].values() for r in m["results"] if r[1][0] != "@"}
     unknown = {i for i in ids if "picture" not in data["people"].get(i, {})}
-    for user_id in sorted(ids if found else unknown):
+    before = json.dumps([shown_profile(names) for names in data["people"].values()])
+    for user_id in sorted(ids if found or recheck else unknown):
         member, user = None, None
         try:
             member = discord.get(f"/guilds/{config['server_id']}/members/{user_id}")
@@ -425,10 +466,12 @@ def scan(discord, config, channel_names, data, show=True):
                 user = discord.get(f"/users/{user_id}")
             except urllib.error.HTTPError:
                 user = {"id": user_id}
+        if member:
+            data["people"].setdefault(user_id, {}).pop("nick", None)    # it may have been removed
         remember(data, user, member and member.get("nick"))
         data["people"][user_id]["picture"] = picture_path(user, member, config["server_id"])
     save(DATA_FILE, data)
-    return found
+    return found + (before != json.dumps([shown_profile(names) for names in data["people"].values()]))
 
 
 # ---------- Tallying ----------
@@ -499,34 +542,41 @@ def summary_days(messages, own, local_zone=None):
     return chosen
 
 
-def read_results(data, config):
-    """Put names to everyone and sort the results by where they came from.
+class Results(NamedTuple):
+    own: dict           # people's own posts, {(puzzle, name): guesses}; the first post counts
+    late: set           # the ones among them that were posted too late for points
+    summaries: list     # the app's, [(id, channel, streak, {name: guesses})]
+    unclear: dict       # scores under a name several people share, {summary id: [(people, guesses)]}
+    ids: dict           # the user id behind each name
 
-    Returns people's own posts as {(puzzle, name): guesses}, the app's summaries as
-    [(id, channel, streak, {name: guesses})], and the user id behind each name. If someone posts a
-    puzzle twice, the first post counts.
-    """
+
+def read_results(data, config, local_zone=None):
+    """Put names to everyone and sort the results by where they came from."""
     people = data["people"]
 
     def shown(user_id):
         names = people.get(user_id, {})
         return names.get("nick") or names.get("global") or names.get("username") or user_id
 
-    owners = defaultdict(set)
-    for user_id, names in people.items():
-        for name in {names.get("nick"), names.get("global"), names.get("username")} - {None}:
-            owners[name.casefold()].add(user_id)
     aliases = {k.casefold(): v for k, v in config["same_person"].items()}
     display_count, ids = defaultdict(set), {}
     for user_id in people:
         display_count[shown(user_id)].add(user_id)
 
-    def player_name(player):
-        if player[0] == "@":
-            match = owners.get(player[1:].casefold(), ())
-            if len(match) != 1:
-                return aliases.get(player[1:].casefold(), player[1:])
-            player = next(iter(match))
+    def owners(plain, message_id):
+        """Who a plain name belonged to: whoever used it closest to then, or several if unclear."""
+        when, distance = sent_at(message_id).timestamp(), {}
+        for user_id, names in people.items():
+            known = {**{str(n).casefold(): None for k, n in names.items() if k in
+                        ("nick", "global", "username")}, **names.get("used", {})}
+            if plain.casefold() in known:
+                first, last = known[plain.casefold()] or (when, when)
+                distance[user_id] = max(first - when, when - last, 0)
+        nearest = min(distance.values(), default=0)
+        # Names seen for the first time in the same scan can't be told apart by time.
+        return [user_id for user_id, far in distance.items() if far - nearest < 3600]
+
+    def name_of(player):
         name = shown(player)
         if name.casefold() in aliases:
             ids.setdefault(aliases[name.casefold()], player)
@@ -537,31 +587,70 @@ def read_results(data, config):
         return name
 
     newest_first = sorted(data["messages"].items(), key=lambda item: -int(item[0]))
-    own = {(puzzle, player_name(player)): guesses for _, message in newest_first
-           if message["kind"] == "share" for puzzle, player, guesses in message["results"]}
-    summaries = [(message_id, message.get("channel"), message.get("streak"),
-                  {player_name(player): guesses for _, player, guesses in message["results"]})
-                 for message_id, message in newest_first if message["kind"] == "summary"]
-    return own, summaries, ids
+    own, late = {}, set()
+    for message_id, message in newest_first:
+        for puzzle, player, guesses in message["results"] if message["kind"] == "share" else ():
+            key = puzzle, name_of(player)
+            own[key] = guesses
+            deadline = dt.datetime.combine(day_of(puzzle), dt.time()) + dt.timedelta(
+                hours=24 + POST_UNTIL)
+            posted = sent_at(message_id).astimezone(local_zone).replace(tzinfo=None)
+            (late.add if posted > deadline else late.discard)(key)
+
+    # Only the Wordle app's summaries count: the bot that posted most of them.
+    authors = Counter(message.get("author") for _, message in reversed(newest_first)
+                      if message["kind"] == "summary")
+    app = authors.most_common(1)[0][0] if authors else None
+    summaries, unclear = [], {}
+    for message_id, message in newest_first:
+        if message["kind"] != "summary" or message.get("author") != app:
+            continue
+        scores, unclear[message_id] = {}, []
+        for _, player, guesses in message["results"]:
+            if player[0] != "@":
+                scores[name_of(player)] = guesses
+                continue
+            match = [name_of(user_id) for user_id in owners(player[1:], message_id)]
+            if len(set(match)) > 1:
+                unclear[message_id].append((match, guesses))
+            else:
+                scores[match[0] if match else aliases.get(player[1:].casefold(), player[1:])] = guesses
+        summaries.append((message_id, message.get("channel"), message.get("streak"), scores))
+    return Results(own, late, summaries, unclear, ids)
 
 
 def tally(data, config, local_zone=None):
     """Merge duplicate posts and work out who won each day.
 
-    People's own posts count for the puzzle number in them, whenever they were posted.
+    People's own posts count for the puzzle number in them, until noon the next day. That way a
+    winner can't change once it is announced. The app's summaries count whenever they arrive.
     Returns the games, days with clashing summaries, and the user id behind each name.
     """
-    own, summaries, ids = read_results(data, config)
-    days, clashes, unsure = defaultdict(dict), set(), set()
+    own, late, summaries, unclear, ids = read_results(data, config, local_zone)
+    days, clashes, unsure, complete, settled = defaultdict(dict), set(), set(), set(), set()
     for message_id, (puzzle, sure) in summary_days(summaries, own, local_zone).items():
         scores = next(s[3] for s in summaries if s[0] == message_id)
+        complete.add(puzzle)
         if not sure:
             unsure.add(puzzle)
         for name, guesses in scores.items():
             if days[puzzle].setdefault(name, guesses) != guesses:
                 clashes.add(puzzle)
-    for (puzzle, name), guesses in own.items():     # someone's own post beats the app's summary
-        days[puzzle][name] = guesses
+        # Two people can have the same name. Their own posts tell them apart, or only one is left.
+        for people, guesses in unclear[message_id]:
+            people = [name for name in people if name not in scores]
+            mine = [name for name in people if own.get((puzzle, name)) == guesses]
+            silent = [name for name in people if (puzzle, name) not in own]
+            if mine or len(silent) == 1:
+                scores[(mine or silent)[0]] = days[puzzle][(mine or silent)[0]] = guesses
+            else:
+                unsure.add(puzzle)
+        if sure:
+            settled.update((puzzle, name) for name in scores)
+    # The app's score beats a typed one, unless that summary might be for another day.
+    for (puzzle, name), guesses in own.items():
+        if (puzzle, name) not in late and (puzzle, name) not in settled:
+            days[puzzle][name] = guesses
 
     games = []
     for puzzle in sorted(days):
@@ -570,7 +659,8 @@ def tally(data, config, local_zone=None):
         contested = len(scores) >= config["min_players_for_a_win"]
         winners = sorted(p for p, g in scores.items() if g == best and best < 7 and contested)
         games.append({"puzzle": puzzle, "date": day_of(puzzle).isoformat(),
-                      "scores": scores, "winners": winners, "sure": puzzle not in unsure})
+                      "scores": scores, "winners": winners,
+                      "sure": puzzle not in unsure, "complete": puzzle in complete})
     return games, clashes, ids
 
 
@@ -598,6 +688,11 @@ def sunday(date):
     """The last day of the week a date is in. Weeks run Monday to Sunday."""
     day = dt.date.fromisoformat(date)
     return day + dt.timedelta(days=6 - day.weekday())
+
+
+def settled_day():
+    """Today, or until noon still yesterday, because the last results come in after midnight."""
+    return (dt.datetime.now() - dt.timedelta(hours=12)).date()
 
 
 def last_sunday(month):
@@ -639,7 +734,7 @@ def weeks(games, awards=None, today=None):
     has an award yet.
     """
     awards = DEFAULT_CONFIG["week_points"] if awards is None else awards
-    today = today or dt.date.today()
+    today = today or settled_day()
     grouped = defaultdict(list)
     for game in games:
         grouped[sunday(game["date"])].append(game)
@@ -667,7 +762,7 @@ def championship(games, month, awards=None, today=None):
     `points` are championship points from finished weeks. Equal points are split by weeks won, and
     then shared. `weeks` is as in weeks(), including one that is still going.
     """
-    today = today or dt.date.today()
+    today = today or settled_day()
     mine = [week for week in weeks(games, awards, today) if week["month"] == month]
     table = {}
     for week in mine:
@@ -715,7 +810,7 @@ def pictures_for(games, data, ids):
 
 def page_html(games, pictures, month=None, demo=False, today=None, awards=None):
     """The animation page, for one month or for everything. `games` is always the full list."""
-    today = today or dt.date.today()
+    today = today or settled_day()
     season = championship(games, month, awards, today) if month else None
     if month:
         title = month_name(month)
@@ -788,9 +883,13 @@ def demo_pictures():
 def show_days(data, config):
     """List every app summary with the day it was counted for and the evidence, without names."""
     games = {game["puzzle"]: game for game in tally(data, config)[0]}
-    own, summaries, _ = read_results(data, config)
+    own, too_late, summaries, _, _ = read_results(data, config)
     chosen = summary_days(summaries, own)
+    differ = sum(own.get((chosen[i][0], name), guesses) != guesses
+                 for i, _, _, scores in summaries for name, guesses in scores.items())
     print(f"\n{len(own)} results from own posts, each counted for the puzzle number in it.\n"
+          f"{len(too_late)} of them came after noon the next day, so they got no points.\n"
+          f"{differ} differ from the app's score, which counts unless the day is marked ?.\n"
           f"{len(summaries)} app summaries:\n{'posted':18}{'streak':>7}  counted for      "
           "own posts of that day that agree / disagree")
     for message_id, _, streak, scores in sorted(summaries, key=lambda item: int(item[0])):
@@ -838,7 +937,7 @@ def report(args):
         show_days(data, config)
     unsure = [game["date"] for game in games if not game["sure"]]
     if unsure:
-        print(f"\nThe day is a best guess for {len(unsure)} app summaries: {', '.join(unsure)}")
+        print(f"\nPart of the app's summary is a best guess on {len(unsure)} days: {', '.join(unsure)}")
     late = sum(s["why"] == "late" for s in data["skipped"].values())
     unread = len(data["skipped"]) - late
     if late:

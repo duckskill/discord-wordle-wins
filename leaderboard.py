@@ -464,7 +464,7 @@ def list_cards(rows, head, middle, season, pictures, every=False):
 
 def cards(games, pictures, kind="month", month=None, awards=None, today=None):
     """The cards to send, top to bottom. Empty when nobody has a score."""
-    today = today or dt.date.today()
+    today = today or wordle.settled_day()
     awards = wordle.DEFAULT_CONFIG["week_points"] if awards is None else awards
     if not games:
         return []

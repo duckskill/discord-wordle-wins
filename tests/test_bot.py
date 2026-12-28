@@ -36,10 +36,11 @@ async def flow():
         sent.append(text or (file.filename if file else (shows(view), [f.filename for f in files]))); return NS(edit=edit)
     bot.render = NS(Failed=render.Failed, video=lambda html: __file__)
     bot.leaderboard = NS(**{**vars(leaderboard), "pngs": lambda cards: [b"png"] * len(cards)})
-    async def update(): client.games = games; return fresh
+    async def update(**_): client.games = games; return fresh
     client.get_channel, client.update = lambda _: NS(send=send), update
     now = at(2026, 12, 28, 10)
-    bot.dt = NS(datetime=NS(now=lambda: now), timedelta=dt.timedelta, date=dt.date)
+    bot.dt = NS(datetime=NS(now=lambda: now, combine=dt.datetime.combine), timedelta=dt.timedelta, date=dt.date, time=dt.time, timezone=dt.timezone)
+    client.rest, client._connection.user = NS(get=lambda path: []), NS(id=42)
     await client.check.coro(client); assert not sent             # first start posts nothing old
     now = at(2027, 1, 1, 13); fresh = False
     await client.check.coro(client); assert not sent             # waits for fresh results

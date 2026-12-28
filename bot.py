@@ -118,6 +118,23 @@ def month_to_announce(state, now):
     return month if state.get("announced", "") < month else None
 
 
+def months_to_announce(state, games, now, awards=None):
+    """Every finished month whose winner still has to be posted, oldest first.
+
+    A month can wait one more day for the app's summary of its last Sunday.
+    """
+    newest = month_to_announce({}, now)
+    due = []
+    for month in wordle.by_month(games):
+        last = wordle.last_sunday(month)
+        waited = now - dt.timedelta(hours=12) >= dt.datetime.combine(last, dt.time()) + dt.timedelta(days=2)
+        there = any(game["date"] == last.isoformat() and game.get("complete", True) for game in games)
+        if state.get("announced", "") < month <= newest and (there or waited) \
+                and winner_message(games, month, awards):
+            due.append(month)
+    return due
+
+
 def current_month(games, today=None):
     """The championship month being played, or the last one with scores until someone plays."""
     month = wordle.sunday((today or dt.date.today()).isoformat()).isoformat()[:7]
@@ -194,8 +211,17 @@ class WordleBot(discord.Client):
             async with self.rendering:
                 pictures = await asyncio.to_thread(drawn, cards)
             view = leaderboard.layout(cards, headline, "The race is on its way.")
+        except Exception as problem:
+            print(f"Couldn't draw the leaderboard: {problem}")
+            await send(words)
+            if posted:
+                posted()
+            return
+        try:
             message = await send(view=view, files=files(pictures), **({} if posted else {"wait": True}))
-        except (render.Failed, discord.HTTPException) as problem:
+        except discord.DiscordServerError:
+            raise                       # it may have been posted anyway, so don't send it again
+        except discord.HTTPException as problem:
             print(f"Couldn't show the leaderboard picture: {problem}")
             await send(words)
             if posted:
@@ -223,13 +249,13 @@ class WordleBot(discord.Client):
         except Exception as problem:
             print(f"Couldn't finish the leaderboard message: {problem}")
 
-    def read_new(self):
+    def read_new(self, recheck):
         names = {str(c.id): c.name for c in self.get_all_channels()}
         fresh = True
         try:
             with wordle.OneAtATime():
                 data = wordle.saved_data()
-                found = wordle.scan(self.rest, self.config, names, data, show=False)
+                found = wordle.scan(self.rest, self.config, names, data, show=False, recheck=recheck)
                 games, _, ids = wordle.tally(data, self.config)
                 if games and (found or not self.pictures):
                     self.pictures = wordle.pictures_for(games, data, ids)
@@ -239,13 +265,13 @@ class WordleBot(discord.Client):
             games, fresh = wordle.tally(data, self.config)[0], False
         return games, fresh
 
-    async def update(self):
+    async def update(self, recheck=False):
         """Read new messages unless that happened in the last minute. False if it couldn't."""
         async with self.updating:
             if self.updated_at and time.monotonic() - self.updated_at < 60:
                 return True
             try:
-                self.games, fresh = await asyncio.to_thread(self.read_new)
+                self.games, fresh = await asyncio.to_thread(self.read_new, recheck)
             except Exception as problem:        # stay online and answer from the last good results
                 print(f"Couldn't read new messages: {problem}")
                 return False
@@ -283,33 +309,60 @@ class WordleBot(discord.Client):
         if not self.check.is_running():
             self.check.start()
 
+    def winner_is_up(self, month):
+        """Whether this bot already posted a month's winner, going by the channel itself."""
+        after = wordle.snowflake(dt.datetime.combine(wordle.last_sunday(month), dt.time(),
+                                                     dt.timezone.utc))
+        while True:
+            page = self.rest.get(f"/channels/{self.config['monthly_channel_id']}/messages"
+                                 f"?limit=100&after={after}")
+            for message in page:
+                headline = wordle.message_text(message).split("\n")[0]
+                if message["author"]["id"] == str(self.user.id) and headline.startswith("🏆") \
+                        and wordle.month_name(month) in headline:
+                    return True
+            if len(page) < 100:
+                return False
+            after = max(int(message["id"]) for message in page)
+
     @tasks.loop(minutes=CHECK_EVERY_MINUTES)
     async def check(self):
-        fresh = await self.update()
-        state = wordle.load(STATE_FILE, {})
+        try:
+            await self.post_winner(await self.update(recheck=True))
+        except Exception as problem:    # an error here would end the loop, or repeat it right away
+            print(f"The check for a monthly winner failed, trying again in {CHECK_EVERY_MINUTES} "
+                  f"minutes: {problem!r}")
+
+    async def post_winner(self, fresh):
         now = dt.datetime.now()
-        if not state:       # first start: only announce months that end from now on
+        if not STATE_FILE.exists():     # first start: only announce months that end from now on
             wordle.save(STATE_FILE, {"announced": month_to_announce({}, now)})
             return
-        if not self.config["monthly_posts"]:
+        try:
+            state = dict(wordle.load(STATE_FILE, {}))
+        except ValueError:              # damaged, so only the newest month, if it isn't up yet
+            newest = dt.date.fromisoformat(month_to_announce({}, now) + "-01")
+            state = {"announced": (newest - dt.timedelta(days=1)).isoformat()[:7]}
+        if not self.config["monthly_posts"] or not fresh:
             return
-        month = month_to_announce(state, now)
-        if not month or not fresh:
+        due = months_to_announce(state, self.games, now, self.awards)
+        channel = self.get_channel(int(self.config["monthly_channel_id"]))
+        if not due or not channel:
+            return
+        month = due[0]
+
+        def posted():
+            try:
+                wordle.save(STATE_FILE, {"announced": month})
+            except OSError as problem:
+                print(f"Couldn't save that {wordle.month_name(month)} was posted: {problem}")
+
+        # The channel knows best: a post can go through while the answer to it gets lost.
+        if await asyncio.to_thread(self.winner_is_up, month):
+            posted()
             return
         text = winner_message(self.games, month, self.awards)
-        channel = self.get_channel(int(self.config["monthly_channel_id"]))
-        if text:
-            if not channel:
-                return
-            headline = text.split("\n")[0]
-            try:
-                await self.show(channel.send, month, text, headline,
-                                posted=lambda: wordle.save(STATE_FILE, {"announced": month}))
-                return
-            except discord.HTTPException as problem:
-                print(f"Couldn't post the {wordle.month_name(month)} winner, will try again: {problem}")
-                return
-        wordle.save(STATE_FILE, {"announced": month})
+        await self.show(channel.send, month, text, text.split("\n")[0], posted=posted)
 
 
 def prepare():

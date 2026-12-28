@@ -84,11 +84,12 @@ tied, whoever won more weeks takes it, and otherwise it's shared.
 
 **All time** adds up Wordle points, and shows weeks and months won.
 
-A game that appears in both a person's post and the app's daily summary counts once. Old puzzles from
+A game that appears in both a person's post and the app's daily summary counts once, with the app's
+score. Old puzzles from
 the archive are left out.
 
 **Which day a score counts for:** a person's own post has the puzzle number in it, so that decides,
-whatever time or time zone they posted from. The app's daily summaries have no number. Their day comes
+whatever time or time zone they posted from. It counts until noon the next day. The app's daily summaries have no number. Their day comes
 from the group's streak, the summaries before and after, scores people also posted themselves, and the
 time. If those don't settle it, the program says the day is a best guess.
 
