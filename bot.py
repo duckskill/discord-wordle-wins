@@ -2,8 +2,9 @@
 
     /leaderboard          this month's championship and weekly winners (or an earlier month)
     /alltime              Wordle points since the start, with weeks and months won
+    /rules                how scores, weeks and months are decided
 
-Each answer is a picture of the full leaderboard and a video of the race. After a month ends it
+The first two answer with a picture of the full leaderboard and a video of the race. After a month ends it
 posts both, with that month's winner, in the Wordle channel. Run wordle.py once first to connect
 it. Needs a few packages:  python -m pip install -r requirements.txt
 
@@ -105,6 +106,33 @@ def winner_message(games, month, awards=None, today=None):
                f"{amount(season['points'], 'point')}!\n{season_text(season)}")
 
 
+def rules_message(config, now=None):
+    awards = config["week_points"]
+    daily = ", ".join(f"{7 - guesses} for {guesses}" for guesses in range(2, 7))
+    noon = (now or dt.datetime.now()).replace(hour=wordle.POST_UNTIL, minute=0, second=0, microsecond=0)
+    return fit(f"""**How the Wordle championship works**
+
+🟩 **Every day:** the fewer guesses, the more points. You get 6 points for solving it in 1 guess, then \
+{daily}. A miss gets 0.
+
+⭐ **Every week:** the most Wordle points from Monday to Sunday wins the week.
+
+🏆 **Every month:** each week's top {len(awards)} get championship points, like in Formula 1: \
+{", ".join(map(str, awards))}. The most championship points wins the month. A week counts toward the \
+month its Sunday is in.
+
+🤝 **Ties:** players tied in a week each get the full points for the place they share. A tied month \
+goes to whoever won more weeks, and if that's tied too, they share it.
+
+⏰ **Which scores count:** post your result by <t:{int(noon.timestamp())}:t> the day after the puzzle. \
+If your post and the Wordle app disagree, the app's score counts.
+
+📣 **The winner** is announced at the same time on the Monday after the month's last Sunday, or up to \
+a day later if Sunday's results are late.
+
+`/leaderboard` shows the championship, and `/alltime` adds up everyone's Wordle points since the start.""")
+
+
 def month_to_announce(state, now):
     """The month that just ended, if its winner still has to be posted.
 
@@ -192,6 +220,11 @@ class WordleBot(discord.Client):
                                 alltime_message(self.games, self.awards))
             else:
                 await interaction.followup.send(alltime_message(self.games, self.awards))
+
+        @self.tree.command(name="rules", guild=self.server,
+                           description="How the weekly winners and the monthly champion are decided")
+        async def rules(interaction: discord.Interaction):
+            await interaction.response.send_message(rules_message(self.config))
 
     async def show(self, send, month, words, headline="", posted=None):
         """Send the full leaderboard, then add the race to it once that is ready.

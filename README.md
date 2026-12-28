@@ -59,12 +59,13 @@ without a window and starts it whenever you sign in. `Stop Bot.bat` turns that o
 |---|---|
 | `/leaderboard` | This month's championship and weekly winners, or an earlier month you pick |
 | `/alltime` | Wordle points since the start, with weeks and months won |
+| `/rules` | How scores, weeks and months are decided |
 
-Each answer shows the full leaderboard, and a few seconds later adds a video of the race.
-At noon on the Monday after a month's last Sunday, or when the bot is next started, it posts both for
-the month that ended. They
-go to the first chosen channel with "wordle" in its name. To change that, set `monthly_channel_id`
-in `config.json`. The bot needs **Send Messages** and **Attach Files** there.
+The first two show the full leaderboard, and soon after add a video of the race. At noon on the
+Monday after a month's last Sunday, the bot posts both for that month's winner. It waits up to a day
+longer if Sunday's results are late. If your computer is off then, it posts when the bot next starts.
+The post goes to the first chosen channel with "wordle" in its name. To change that, set
+`monthly_channel_id` in `config.json`. The bot needs **Send Messages** and **Attach Files** there.
 
 The videos are made on your computer with Edge or Chrome, without opening a window. To make them
 yourself, run `python render.py`.

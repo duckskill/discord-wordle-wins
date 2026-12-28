@@ -35,7 +35,7 @@ w.DATA_FILE=pathlib.Path(tempfile.mkdtemp())/"data.json"
 data={"read_up_to":{},"messages":{},"people":{},"skipped":{}}
 c={**w.DEFAULT_CONFIG,"server_id":"s","channel_ids":["g","w"],"same_person":{"big al":"Al"}}
 w.scan(F(),c,{},data); g,cl,ids=w.tally(data,c); print(json.dumps(g)); assert len(g)==1 and not cl
-assert g[0]["winners"]==["Name 3"] and g[0]["scores"]=={"Name 1":3,"Name 2":3,"Name 3":2,"Al":4,"u4":7}
+assert g[0]["winners"]==["Name 1","Name 2"] and g[0]["scores"]=={"Name 1":3,"Name 2":3,"Name 3":4,"Al":4,"u4":7}   # the app's 4, not the typed 2
 b=len(data["messages"]); store["w"].append(msg(f"Wordle {n+1} 4/6",d+dt.timedelta(days=1),"1"))
 w.scan(F(),c,{},data); assert len(data["messages"])==b+1 and len(w.tally(data,c)[0])==2
 assert data["people"]["4"]["picture"]=="embed/avatars/0.png" and ids["Name 1"]=="1"

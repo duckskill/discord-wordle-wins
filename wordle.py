@@ -494,8 +494,9 @@ def summary_days(messages, own, local_zone=None):
         ended = dt.datetime.combine(day_of(puzzle) + dt.timedelta(days=1), dt.time())
         hours = (posted - ended).total_seconds() / 3600
         if hours < 0:           # over already only for people further east
-            return -hours / 4
-        return max(0, hours - 12) / 6 + max(0, hours - 24) / 4
+            return -hours / 4 + (4 if hours < -12 else 0)
+        # "Yesterday" is never two days ago, unless a lot points that way.
+        return max(0, hours - 12) / 6 + (4 if hours > 24 else 0)
 
     def score_penalty(scores, puzzle):
         known = [(own[puzzle, player], guesses) for player, guesses in scores.items()
@@ -517,7 +518,7 @@ def summary_days(messages, own, local_zone=None):
         channels[channel].append((int(message_id), streak, {
             puzzle: time_penalty(message_id, puzzle) + score_penalty(scores, puzzle)
             for puzzle in range(first - 2, first + 1)
-            if time_penalty(message_id, puzzle) <= 3}))
+            if time_penalty(message_id, puzzle) <= 10}))
 
     chosen = {}
     for run in channels.values():

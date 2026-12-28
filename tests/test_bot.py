@@ -21,10 +21,13 @@ assert bot.current_month(played, dt.date(2026, 12, 28)) == "2026-12"       # nob
 assert bot.current_month(played + [{"date": "2026-12-28"}], dt.date(2026, 12, 28)) == "2027-01"
 assert bot.month_to_announce({"announced": "2026-12"}, at(2027, 1, 5)) is None
 
+words = bot.rules_message({**wordle.DEFAULT_CONFIG, "week_points": [9, 4, 1]}, at(2026, 12, 28, 21)); print(words)
+assert "top 3" in words and "9, 4, 1" in words and "5 for 2, 4 for 3" in words
+
 async def flow():
     config = {**wordle.DEFAULT_CONFIG, "server_id": "5", "channel_ids": ["7"], "monthly_channel_id": "7"}
     client = bot.WordleBot(config, "x")
-    assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime"}
+    assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime", "rules"}
     bot.STATE_FILE = pathlib.Path(tempfile.mkdtemp()) / "state.json"
     sent, edits, fresh, refuse = [], [], True, False
     trouble = bot.discord.HTTPException(NS(status=400, reason="no"), "too big")
