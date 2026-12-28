@@ -355,7 +355,9 @@ def month_cards(games, month, season, party, pictures, today):
     if not rows:
         return []
     date = dt.date.fromisoformat(month + "-01")
-    running = [week for week in weeks if not week["over"]] or month >= today.isoformat()[:7]
+    # A month's weeks end on its Sundays, so it is settled once this week's Sunday is in a later one.
+    sunday = today + dt.timedelta(days=6 - today.weekday())
+    running = month >= sunday.isoformat()[:7]
     names = [player for rank, player, row in rows if rank == 1 and row["points"]]
     if party and names:
         under = f"{' & '.join(names)} {'wins' if len(names) == 1 else 'tie for'} {date:%B %Y}!"

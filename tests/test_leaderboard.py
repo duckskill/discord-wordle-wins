@@ -7,13 +7,14 @@ if not hasattr(wordle, "championship"):
 TODAY = dt.date(2026, 12, 28)
 G = lambda date, **s: {"date": date, "puzzle": 1, "scores": s, "winners": []}
 games, pictures = board.demo()
-for kind, month, count in (("month", "2026-12", 3), ("winner", "2026-11", 3), ("alltime", None, 4)):
+for kind, month, count in (("month", "2026-12", 4), ("winner", "2026-11", 4), ("alltime", None, 4)):
     made = board.cards(games, pictures, kind, month, TODAY)
-    shown = wordle.by_month(games)[month] if month else games
     assert len(made) == count and all(c.height <= board.TALLEST and len(c.alt) <= 1024 for c in made)
-    for player, _ in wordle.standings(shown):
-        assert sum(f">{player}<" in c.html for c in made), player             # everyone is on it
-assert "Still going" in board.cards(games, {}, "month", "2026-12", TODAY)[0].html
+    everyone = [r[1] for r in wordle.championship(games, month, TODAY)[1]] if month else pictures
+    for player in everyone:
+        assert sum(f">{player}<" in c.html for c in made), player                 # everyone is on it
+assert "still going" in board.cards(games, {}, "month", "2026-12", dt.date(2026, 12, 27))[0].html
+assert "final result" in board.cards(games, {}, "month", "2026-12", TODAY)[0].html   # last week is over
 assert "final result" in board.cards(games, {}, "month", "2026-11", TODAY)[0].html
 tie = [G("2026-12-01", a=2, b=2, c=3)]
 assert "a &amp; b tie for December 2026!" in board.cards(tie, {}, "winner", "2026-12")[0].html
