@@ -1,0 +1,11 @@
+# Private: never commit these
+bot_token.txt
+config.json
+data.json
+data.tmp
+config.tmp
+wordle_wins.html
+wordle_wins.csv
+
+demo.csv
+__pycache__/

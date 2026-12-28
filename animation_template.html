@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wordle wins</title>
+<style>
+  :root { color-scheme: dark; --bg:#121213; --surface:#191919; --ink:#efefef; --muted:#9c9c9c; --line:#3a3a3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 "Segoe UI",system-ui,sans-serif; }
+  main { max-width:1120px; margin:0 auto; padding:24px 16px 56px; }
+  canvas { display:block; width:100%; height:auto; border-radius:8px; background:var(--surface); }
+  .controls { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:14px 0 36px; }
+  button, select { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:8px 14px; min-height:42px; cursor:pointer; }
+  button:hover, select:hover { border-color:var(--muted); }
+  :focus-visible { outline:2px solid #338ced; outline-offset:2px; }
+  button:disabled { opacity:.5; cursor:default; }
+  #seek { flex:1 1 200px; accent-color:#338ced; min-height:42px; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { padding:9px 12px; text-align:right; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  th:first-child, td:first-child { text-align:left; }
+  #note { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="stage" width="1280" height="720" role="img" aria-label="Animated race of Wordle wins. The final numbers are in the table below."></canvas>
+  <div class="controls">
+    <button id="play">Pause</button>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position">
+    <select id="measure" aria-label="What to count">
+      <option value="wins">Days won</option>
+      <option value="solved">Puzzles solved</option>
+    </select>
+    <button id="record">Save video</button>
+    <span id="note" role="status"></span>
+  </div>
+  <div class="scroll"><table>
+    <thead><tr><th>Player</th><th>Days won</th><th>Solved</th><th>Played</th><th>Average guesses</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const { games, demo } = DATA;
+const HUES = ["#338ced","#e76624","#00a888","#d28e05","#e24d8b","#0aac23","#9887ef","#eb6263"];
+const INK = "#efefef", MUTED = "#9c9c9c", FONT = '"Segoe UI",system-ui,sans-serif';
+const $ = id => document.getElementById(id);
+const canvas = $("stage"), g = canvas.getContext("2d");
+const players = [...new Set(games.flatMap(d => Object.keys(d.scores)))];
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => 1 - Math.pow(1 - clamp(x), 3);
+const INTRO = 1.6, OUTRO = 6, RACE = clamp(games.length * 0.16, 12, 60), TOTAL = INTRO + RACE + OUTRO;
+const SHOWN = Math.min(10, players.length);
+
+function build(measure) {
+  const scored = (d, p) => measure === "wins" ? d.winners.includes(p) : d.scores[p] < 7;
+  const totals = [players.map(() => 0)];
+  for (const d of games) {
+    const last = totals[totals.length - 1];
+    totals.push(players.map((p, i) => last[i] + (scored(d, p) ? 1 : 0)));
+  }
+  const ranks = totals.map(row => {
+    const order = players.map((_, i) => i).sort((a, b) => row[b] - row[a] || players[a].localeCompare(players[b]));
+    const rank = []; order.forEach((p, r) => rank[p] = r); return rank;
+  });
+  const final = players.map((_, i) => i).sort((a, b) => ranks.at(-1)[a] - ranks.at(-1)[b]);
+  return { totals, ranks, final };
+}
+// Colours are fixed once, by days won, so a player keeps theirs in both views.
+const colour = {};
+build("wins").final.forEach((p, r) => colour[p] = HUES[r] || "#8a8a8a");
+let model = build("wins"), measure = "wins";
+
+function text(s, x, y, size, { weight = 400, fill = INK, align = "left", max } = {}) {
+  g.font = `${weight} ${size}px ${FONT}`; g.fillStyle = fill; g.textAlign = align; g.textBaseline = "middle";
+  if (max && g.measureText(s).width > max) {
+    let c = Array.from(s);
+    while (c.length > 1 && g.measureText(c.join("") + "…").width > max) c.pop();
+    s = c.join("") + "…";
+  }
+  g.fillText(s, x, y);
+}
+
+function tiles(word, cx, cy, size, progress, fill) {
+  const letters = Array.from(word), gap = size * 0.1, width = letters.length * (size + gap) - gap;
+  letters.forEach((ch, i) => {
+    const p = clamp(progress * (letters.length + 2) / 3 - i / 3), open = Math.abs(Math.cos(p * Math.PI));
+    const x = cx - width / 2 + i * (size + gap), h = size * Math.max(open, 0.02);
+    g.fillStyle = p > 0.5 ? fill : "#191919"; g.strokeStyle = p > 0.5 ? fill : "#565758"; g.lineWidth = 2;
+    g.fillRect(x, cy - h / 2, size, h); g.strokeRect(x, cy - h / 2, size, h);
+    if (p > 0.5 && open > 0.1) {
+      g.save(); g.translate(x + size / 2, cy); g.scale(1, open);
+      text(ch.toUpperCase(), 0, size * 0.03, size * 0.58, { weight: 700, align: "center" }); g.restore();
+    }
+  });
+}
+
+function draw(t) {
+  g.fillStyle = "#191919"; g.fillRect(0, 0, 1280, 720);
+  const n = games.length, at = clamp((t - INTRO) / RACE) * n, i = Math.min(n - 1, Math.floor(at)), f = at - i;
+  const { totals, ranks, final } = model;
+  const value = p => totals[i][p] + (totals[i + 1][p] - totals[i][p]) * f;
+  // Average recent ranks so bars glide past each other.
+  const span = Math.max(1, n / RACE * 0.7);
+  const place = p => {
+    let sum = 0;
+    for (let k = 0; k < 12; k++) {
+      const q = clamp(at - span * k / 12, 0, n), a = Math.min(n - 1, Math.floor(q));
+      sum += ranks[a][p] + (ranks[a + 1][p] - ranks[a][p]) * (q - a);
+    }
+    return sum / 12;
+  };
+  text(measure === "wins" ? "Wordle days won" : "Wordle puzzles solved", 48, 52, 32, { weight: 600 });
+  const day = new Date(games[i].date + "T12:00:00");
+  text(day.toLocaleDateString(undefined, { month: "long", year: "numeric" }), 1232, 46, 30, { weight: 600, align: "right" });
+  text("Wordle " + games[i].puzzle.toLocaleString(), 1232, 80, 19, { fill: MUTED, align: "right" });
+
+  const top = 116, step = Math.min(84, 580 / SHOWN), h = step * 0.66;
+  const peak = Math.max(4, ...players.map((_, p) => value(p)));
+  g.save(); g.beginPath(); g.rect(0, top - 6, 1280, step * SHOWN + 6); g.clip();
+  players.forEach((name, p) => {
+    const y = top + place(p) * step; if (y > top + step * SHOWN) return;
+    const w = Math.max(3, value(p) / peak * 880) * ease(t / INTRO), size = Math.min(24, h * 0.5);
+    text(name, 236, y + h / 2, size, { align: "right", max: 190 });
+    g.fillStyle = colour[p]; g.beginPath(); g.roundRect(252, y, w, h, [0, 4, 4, 0]); g.fill();
+    text(String(Math.floor(value(p) + 1e-6)), 252 + w + 12, y + h / 2, size, { weight: 600 });
+  });
+  g.restore();
+
+  const end = t - INTRO - RACE;
+  if (end > 0.6) {
+    const show = end - 0.6, best = totals[n][final[0]];
+    g.globalAlpha = 0.9 * clamp(show * 2); g.fillStyle = "#121213"; g.fillRect(0, 0, 1280, 720); g.globalAlpha = 1;
+    const champs = final.filter(p => totals[n][p] === best), word = champs.map(p => players[p]).join(" & ");
+    const length = Array.from(word).length, unit = `${best.toLocaleString()} ${measure === "wins" ? (best === 1 ? "day won" : "days won") : "solved"}`;
+    if (length <= 16) tiles(word, 640, 310, Math.min(96, 1100 / (length * 1.1)), show / 1.8, "#538d4e");
+    else { g.globalAlpha = clamp(show); text(word, 640, 310, 52, { weight: 700, align: "center", max: 1160 }); }
+    g.globalAlpha = clamp((show - 1.6) * 2);
+    text(unit + (champs.length > 1 ? " each" : ""), 640, 420, 40, { weight: 600, align: "center" });
+    const next = final.filter(p => !champs.includes(p)).slice(0, 2).map(p => `${players[p]} ${totals[n][p]}`);
+    text(next.join("     "), 640, 482, 26, { fill: "#c4c4c4", align: "center", max: 1160 });
+    g.globalAlpha = 1;
+    if (show > 1.6) for (let k = 0; k < 90; k++) {
+      const r = s => { const v = Math.sin((k + 1) * s) * 43758.5453; return v - Math.floor(v); };
+      const age = show - 1.6 - r(3.1) * 0.8; if (age < 0) continue;
+      g.save(); g.translate(r(12.9) * 1280 + Math.sin(age * 2 + k) * 18, -20 + age * (150 + r(7.7) * 170));
+      g.rotate(age * 3 + k); g.fillStyle = ["#538d4e", "#b59f3b", "#565758"][k % 3]; g.fillRect(-7, -7, 14, 14); g.restore();
+    }
+  }
+  if (demo) text("SAMPLE DATA, not real scores", 640, 704, 17, { fill: "#c4c4c4", align: "center" });
+}
+
+let now = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches, previous = null, recorder = null;
+function render() { draw(now); $("seek").value = now / TOTAL * 1000; $("play").textContent = playing ? "Pause" : now >= TOTAL ? "Replay" : "Play"; }
+function frame(stamp) {
+  if (playing) {
+    if (previous !== null) now = Math.min(TOTAL, now + Math.min(0.1, (stamp - previous) / 1000));
+    if (now >= TOTAL) { playing = false; if (recorder) { const r = recorder; recorder = null; setTimeout(() => r.stop(), 200); } }
+    render();
+  }
+  previous = stamp; requestAnimationFrame(frame);
+}
+$("play").onclick = () => { if (now >= TOTAL) now = 0; playing = !playing; render(); };
+$("seek").oninput = e => { playing = false; now = e.target.value / 1000 * TOTAL; render(); };
+$("measure").onchange = e => { measure = e.target.value; model = build(measure); now = 0; playing = true; render(); };
+$("record").onclick = () => {
+  const type = ["video/mp4;codecs=avc1.640028", "video/mp4", "video/webm;codecs=vp9", "video/webm"].find(x => window.MediaRecorder && MediaRecorder.isTypeSupported(x));
+  if (!type) { $("note").textContent = "This browser can't save video. Try Chrome or Edge."; return; }
+  const locked = [$("record"), $("play"), $("seek"), $("measure")], chunks = [];
+  const r = new MediaRecorder(canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: 2500000 });
+  r.ondataavailable = e => chunks.push(e.data);
+  r.onstop = () => {
+    const link = document.createElement("a"), url = URL.createObjectURL(new Blob(chunks, { type }));
+    link.href = url; link.download = "wordle-wins." + (type.includes("mp4") ? "mp4" : "webm"); link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    locked.forEach(x => x.disabled = false); $("note").textContent = "Video saved.";
+  };
+  locked.forEach(x => x.disabled = true);
+  $("note").textContent = `Recording. Keep this tab open for ${Math.ceil(TOTAL)} seconds.`;
+  now = 0; playing = true; recorder = r; render(); r.start();
+};
+const stats = players.map((name, p) => {
+  const mine = games.filter(d => name in d.scores), solved = mine.map(d => d.scores[name]).filter(x => x < 7);
+  return [name, model.totals.at(-1)[p], solved.length, mine.length, solved.length ? (solved.reduce((a, b) => a + b, 0) / solved.length).toFixed(2) : "–"];
+}).sort((a, b) => b[1] - a[1] || b[2] - a[2]);
+for (const row of stats) { const tr = $("rows").insertRow(); row.forEach(v => tr.insertCell().textContent = v); }
+render(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
