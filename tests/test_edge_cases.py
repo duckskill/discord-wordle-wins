@@ -80,9 +80,10 @@ def test_07_edited_score_is_picked_up():
     m["content"] = m["content"].replace("2/6", "5/6"); scan(f, d)
     assert scores(d)["2026-12-08"]["Name 1"] == 5, "an edit was never read"
 def test_08_deleted_score_is_dropped():
-    a, b = share(P(2026, 12, 8), 2, at(2026, 12, 8, 9)), share(P(2026, 12, 8), 4, at(2026, 12, 8, 10), "2")
+    now = dt.datetime.now(U) - dt.timedelta(minutes=5); p = w.puzzle_for(now.date())     # still open
+    a, b = share(p, 2, now), share(p, 4, now, "2")
     f = Fake({"7": [a, b]}); d = scan(f, new()); f.channels["7"].remove(a); scan(f, d)
-    assert "Name 1" not in scores(d)["2026-12-08"], "a deleted post still counts"
+    assert "Name 1" not in scores(d)[now.date().isoformat()], "a deleted post still counts"
 
 # ---- people
 def test_09_renamed_player_stays_one_person():

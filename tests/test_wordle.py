@@ -79,11 +79,11 @@ w.save(w.DATA_FILE,{**w.saved_data(),"read_up_to":{"g":"5"}}); assert w.saved_da
 G=lambda date,**s:{"date":date,"puzzle":1,"scores":s,"winners":[]}
 assert w.sunday("2026-12-27")==w.sunday("2026-12-21")==dt.date(2026,12,27) and w.sunday("2026-12-28")==dt.date(2027,1,3)
 gs=[G("2026-11-30",a=1,b=7),G("2026-12-06",a=6,b=3,c=3),G("2026-12-07",b=2,a=2,c=5),G("2026-12-21",b=3),G("2026-12-28",c=1)]
-one,two,three,four=w.weeks(gs,today=dt.date(2026,12,28))
+one,two,three,four=w.weeks(gs,today=dt.date(2026,12,29))
 assert [x["month"] for x in (one,two,three,four)]==["2026-12"]*3+["2027-01"] and three["final"] and not four["final"]
 A=lambda x:{r["player"]:(r["points"],r["rank"],r["award"]) for r in x["standings"]}
 assert A(one)=={"a":(7,1,25),"b":(4,2,18),"c":(4,2,18)} and A(two)=={"a":(5,1,25),"b":(5,1,25),"c":(2,3,15)}
-c12=w.championship(gs,"2026-12",today=dt.date(2026,12,28))
+c12=w.championship(gs,"2026-12",today=dt.date(2026,12,29))
 assert [(r["player"],r["points"],r["weeks_won"],r["rank"]) for r in c12["standings"]]==[("b",68,2,1),("a",50,2,2),("c",33,0,3)] and c12["final"] and c12["winners"]==["b"]
 assert not w.championship(gs,"2026-12",today=dt.date(2026,12,27))["final"]
 assert [m["month"] for m in w.month_winners(gs,today=dt.date(2027,1,10))]==["2026-12"]    # January is still going

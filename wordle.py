@@ -222,17 +222,29 @@ def entry_for(message, channel=None):
         return kind, None
     streak = STREAK.search(message_text(message)) if kind == "summary" else None
     return kind, {"kind": kind, "results": results, "channel": channel,
-                  "author": message["author"]["id"],
+                  "author": message["author"]["id"], "edited": message.get("edited_timestamp"),
                   "streak": int(streak[1].replace(",", "")) if streak else None}
+
+
+def written_at(message_id, entry):
+    """When a saved message got its present text."""
+    edited = entry.get("edited")
+    return dt.datetime.fromisoformat(edited.replace("Z", "+00:00")) if edited else sent_at(message_id)
+
+
+def too_late(puzzle, moment, local_zone=None):
+    """Whether something posted at a moment comes after a puzzle's deadline, noon the next day."""
+    deadline = dt.datetime.combine(day_of(puzzle), dt.time()) + dt.timedelta(hours=24 + POST_UNTIL)
+    return moment.astimezone(local_zone).replace(tzinfo=None) > deadline
 
 
 # ---------- Setup and scanning ----------
 
 def saved_data(full=False):
     """What was read before, or a clean start if it was saved without the details used now."""
-    data = {} if full else load(DATA_FILE, {})
-    if data.get("format") != DATA_FORMAT:
-        data = {}
+    data = load(DATA_FILE, {})
+    if full or data.get("format") != DATA_FORMAT:
+        data = {"people": data.get("people", {})}       # with the names they had before
     return {"format": DATA_FORMAT, "read_up_to": {}, "messages": {}, "people": {}, "skipped": {},
             **data}
 
@@ -385,6 +397,18 @@ def scan(discord, config, channel_names, data, show=True, recheck=True):
         done = int(data["read_up_to"].get(channel, 0))
         first = max(min(done, recent) if recheck else done, start)
         after, mine, kept = str(first), status[channel], set()
+
+        def after_deadline(entry, moment):
+            return entry["kind"] == "share" and all(
+                too_late(puzzle, moment) for puzzle, _, _ in entry["results"])
+
+        def settled(message_id, new=None):
+            """Own posts can't be changed or taken back once their puzzle's deadline is over."""
+            old = data["messages"].get(message_id)
+            if not old or not after_deadline(old, dt.datetime.now(dt.timezone.utc)):
+                return False
+            return not new or after_deadline(new, written_at(message_id, new))
+
         while not stop.is_set():
             try:
                 page = discord.get(f"/channels/{channel}/messages?limit=100&after={after}")
@@ -402,6 +426,8 @@ def scan(discord, config, channel_names, data, show=True, recheck=True):
             with lock:
                 for message in page:
                     kind, entry = entry_for(message, channel)
+                    if settled(message["id"], entry):
+                        continue
                     if entry:
                         kept.add(message["id"])
                         mine["found"] += data["messages"].get(message["id"]) != entry
@@ -423,8 +449,14 @@ def scan(discord, config, channel_names, data, show=True, recheck=True):
                 show_status()
         with lock:
             if not stop.is_set():       # everything after `first` was read, so the rest is gone
-                gone = [i for i, m in data["messages"].items()
-                        if m["channel"] == channel and int(i) > first and i not in kept]
+                gone = [i for i, m in data["messages"].items() if m["channel"] == channel
+                        and first < int(i) <= done and i not in kept]
+                if gone and not mine["read"]:       # Discord's answer without Read Message History
+                    mine["at"] = "can't be read"
+                    unreadable.append(f"{label(channel)} looks empty now, so the bot may have lost "
+                                      "'Read Message History' there. Its saved results are kept.")
+                    return
+                gone = [i for i in gone if not settled(i)]
                 for message_id in gone:
                     del data["messages"][message_id]
                 mine["found"] += len(gone)
@@ -587,16 +619,15 @@ def read_results(data, config, local_zone=None):
         ids[name] = player
         return name
 
-    newest_first = sorted(data["messages"].items(), key=lambda item: -int(item[0]))
+    newest_first = sorted(data["messages"].items(), reverse=True,
+                          key=lambda item: (written_at(*item), int(item[0])))
     own, late = {}, set()
     for message_id, message in newest_first:
         for puzzle, player, guesses in message["results"] if message["kind"] == "share" else ():
             key = puzzle, name_of(player)
             own[key] = guesses
-            deadline = dt.datetime.combine(day_of(puzzle), dt.time()) + dt.timedelta(
-                hours=24 + POST_UNTIL)
-            posted = sent_at(message_id).astimezone(local_zone).replace(tzinfo=None)
-            (late.add if posted > deadline else late.discard)(key)
+            on_time = not too_late(puzzle, written_at(message_id, message), local_zone)
+            (late.discard if on_time else late.add)(key)
 
     # Only the Wordle app's summaries count: the bot that posted most of them.
     authors = Counter(message.get("author") for _, message in reversed(newest_first)
@@ -696,6 +727,12 @@ def settled_day():
     return (dt.datetime.now() - dt.timedelta(hours=12)).date()
 
 
+def week_over(end, games, today):
+    """Whether a week is final. It waits a day longer if the app's summary of Sunday isn't in."""
+    there = any(game["date"] == end.isoformat() and game.get("complete", True) for game in games)
+    return end < today - dt.timedelta(days=0 if there else 1)
+
+
 def last_sunday(month):
     """The day a championship month ends."""
     first = dt.date.fromisoformat(month + "-01")
@@ -741,14 +778,15 @@ def weeks(games, awards=None, today=None):
         grouped[sunday(game["date"])].append(game)
     result = []
     for end, played in sorted(grouped.items()):
+        final = week_over(end, played, today)
         rows = ranked([{"player": player, "points": row["points"], "played": row["played"],
                         "solved": row["solved"], "guesses": row["guesses"]}
                        for player, row in standings(played)], lambda row: (row["points"],))
         for row in rows:
-            worth = end < today and row["points"] and row["rank"] <= len(awards)
+            worth = final and row["points"] and row["rank"] <= len(awards)
             row["award"] = awards[row["rank"] - 1] if worth else 0
         result.append({"start": (end - dt.timedelta(days=6)).isoformat(), "end": end.isoformat(),
-                       "month": end.isoformat()[:7], "final": end < today,
+                       "month": end.isoformat()[:7], "final": final,
                        "winners": [r["player"] for r in rows if r["rank"] == 1 and r["points"]],
                        "standings": rows})
     return result
@@ -777,7 +815,8 @@ def championship(games, month, awards=None, today=None):
             total["points"] += row["award"]
             total["weeks_won"] += week["final"] and row["player"] in week["winners"]
     rows = ranked(table.values(), lambda row: (row["points"], row["weeks_won"]))
-    return {"month": month, "final": last_sunday(month) < today, "weeks": mine, "standings": rows,
+    return {"month": month, "final": week_over(last_sunday(month), games, today),
+            "weeks": mine, "standings": rows,
             "winners": [r["player"] for r in rows if r["rank"] == 1 and r["points"]],
             "points": rows[0]["points"] if rows else 0}
 
@@ -884,12 +923,12 @@ def demo_pictures():
 def show_days(data, config):
     """List every app summary with the day it was counted for and the evidence, without names."""
     games = {game["puzzle"]: game for game in tally(data, config)[0]}
-    own, too_late, summaries, _, _ = read_results(data, config)
+    own, late, summaries, _, _ = read_results(data, config)
     chosen = summary_days(summaries, own)
     differ = sum(own.get((chosen[i][0], name), guesses) != guesses
                  for i, _, _, scores in summaries for name, guesses in scores.items())
     print(f"\n{len(own)} results from own posts, each counted for the puzzle number in it.\n"
-          f"{len(too_late)} of them came after noon the next day, so they got no points.\n"
+          f"{len(late)} of them came after noon the next day, so they got no points.\n"
           f"{differ} differ from the app's score, which counts unless the day is marked ?.\n"
           f"{len(summaries)} app summaries:\n{'posted':18}{'streak':>7}  counted for      "
           "own posts of that day that agree / disagree")

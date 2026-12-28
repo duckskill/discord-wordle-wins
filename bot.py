@@ -147,20 +147,10 @@ def month_to_announce(state, now):
 
 
 def months_to_announce(state, games, now, awards=None):
-    """Every finished month whose winner still has to be posted, oldest first.
-
-    A month can wait one more day for the app's summary of its last Sunday.
-    """
-    newest = month_to_announce({}, now)
-    due = []
-    for month in wordle.by_month(games):
-        last = wordle.last_sunday(month)
-        waited = now - dt.timedelta(hours=12) >= dt.datetime.combine(last, dt.time()) + dt.timedelta(days=2)
-        there = any(game["date"] == last.isoformat() and game.get("complete", True) for game in games)
-        if state.get("announced", "") < month <= newest and (there or waited) \
-                and winner_message(games, month, awards):
-            due.append(month)
-    return due
+    """Every finished month whose winner still has to be posted, oldest first."""
+    today = (now - dt.timedelta(hours=12)).date()
+    return [season["month"] for season in wordle.month_winners(games, awards, today)
+            if season["month"] > state.get("announced", "")]
 
 
 def current_month(games, today=None):
@@ -301,7 +291,7 @@ class WordleBot(discord.Client):
     async def update(self, recheck=False):
         """Read new messages unless that happened in the last minute. False if it couldn't."""
         async with self.updating:
-            if self.updated_at and time.monotonic() - self.updated_at < 60:
+            if not recheck and self.updated_at and time.monotonic() - self.updated_at < 60:
                 return True
             try:
                 self.games, fresh = await asyncio.to_thread(self.read_new, recheck)
