@@ -2,6 +2,7 @@
 
     cards(games, pictures, "month", "2026-12")    one month so far, or a finished one
     cards(games, pictures, "winner", "2026-12")   the post once a month's last week is over
+    cards(games, pictures, "week", "2026-12-27")  the week that ends on that Sunday, or "weekwinner"
     cards(games, pictures, "alltime")             everything, with the monthly winners
 
 `games` is every game from wordle.tally() and `pictures` comes from wordle.pictures_for(). Pass the
@@ -411,6 +412,34 @@ def first_week_cards(week, date, season, pictures):
             + list_cards(rows, head, middle, season, pictures, every=True))
 
 
+def week_cards(week, season, party, pictures):
+    """One week: Wordle points, and what they earned in the championship once it is over."""
+    rows, final = placed(week["standings"]), week["final"]
+    end = dt.date.fromisoformat(week["end"])
+    title = wordle.week_name(week["end"]).split(" of ")[0]
+    names = week["winners"]
+    if party and names:
+        under = f"{' & '.join(names)} {'wins' if len(names) == 1 else 'tie for'} {span(week)}!"
+    else:
+        under = f"{end:%B %Y}, {span(week)}, " + ("final result" if final else "still going")
+    head = ('<div class="head"><div class="left">Wordle points</div>'
+            + (f'<div>{end:%B} points</div>' if final else "") + '<div class="total">Total</div></div>')
+
+    def notes(row):
+        return f"+{row['award']} for {end:%B}" if row["award"] else played(row)
+
+    def middle(player, row):
+        color = f' style="background:{GREEN};color:{INK}"' if row["award"] else ""
+        award = (f'<div class="week{"" if row["award"] else " zero"}"{color}>{row["award"]}</div>'
+                 if final else "")
+        return (f'<div class="middle"><div class="line"><div class="name" style="font-size:'
+                f'{name_size(player, 36, 20)}px">{escape(player)}</div>'
+                f'<div class="stats">{played(row)}</div></div></div>{award}')
+
+    return ([top_card(rows, title, under, notes, season, pictures, party)]
+            + list_cards(rows, head, middle, season, pictures, every=True))
+
+
 def alltime_cards(games, pictures, awards, today):
     """Podium, everyone's Wordle points, then the monthly winners."""
     rows = placed(wordle.all_time(games, awards, today))
@@ -463,13 +492,19 @@ def list_cards(rows, head, middle, season, pictures, every=False):
 
 
 def cards(games, pictures, kind="month", month=None, awards=None, today=None):
-    """The cards to send, top to bottom. Empty when nobody has a score."""
+    """The cards to send, top to bottom. Empty when nobody has a score.
+
+    For a week, `month` is the Sunday it ends on.
+    """
     today = today or wordle.settled_day()
     awards = wordle.DEFAULT_CONFIG["week_points"] if awards is None else awards
     if not games:
         return []
     if kind == "alltime":
         return alltime_cards(games, pictures, awards, today)
+    if kind in ("week", "weekwinner"):
+        week = next((week for week in wordle.weeks(games, awards, today) if week["end"] == month), None)
+        return week_cards(week, SEASONS[int(month[5:7])], kind == "weekwinner", pictures) if week else []
     month = month or wordle.sunday(today.isoformat()).isoformat()[:7]
     return month_cards(games, month, SEASONS[int(month[5:])], kind == "winner", pictures,
                        awards, today)

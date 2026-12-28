@@ -58,10 +58,11 @@ without a window and starts it whenever you sign in. `Stop Bot.bat` turns that o
 | Command | Answer |
 |---|---|
 | `/leaderboard` | This month's championship and weekly winners, or an earlier month you pick |
+| `/week` | Wordle points this week so far, or in an earlier week you pick |
 | `/alltime` | Wordle points since the start, with weeks and months won |
 | `/rules` | How scores, weeks and months are decided |
 
-The first two show the full leaderboard, and soon after add a video of the race. At noon on the
+`/leaderboard` and `/alltime` show the full leaderboard, and soon after add a video of the race. At noon on the
 Monday after a month's last Sunday, the bot posts both for that month's winner. It waits up to a day
 longer if Sunday's results are late. If your computer is off then, it posts when the bot next starts.
 The post goes to the first chosen channel with "wordle" in its name. To change that, set
@@ -103,6 +104,8 @@ time. If those don't settle it, the program says the day is a best guess.
 - `min_players_for_a_win`: for days won, set to 2 to ignore days when only one person played.
 - `week_points`: what each place in a week is worth in the month, best first.
 - `monthly_posts`: `false` stops the bot posting monthly winners by itself.
+- `weekly_posts`: `true` makes the bot also post each week's winner, at noon on Monday. A month's last
+  week is part of the monthly post.
 - `same_person`: joins two names, for example `{"Old Name": "New Name"}`.
 
 ## Privacy

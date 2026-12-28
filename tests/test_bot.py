@@ -27,7 +27,7 @@ assert "top 3" in words and "9, 4, 1" in words and "5 for 2, 4 for 3" in words
 async def flow():
     config = {**wordle.DEFAULT_CONFIG, "server_id": "5", "channel_ids": ["7"], "monthly_channel_id": "7"}
     client = bot.WordleBot(config, "x")
-    assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime", "rules"}
+    assert {c.name for c in client.tree.get_commands(guild=client.server)} == {"leaderboard", "alltime", "rules", "week"}
     bot.STATE_FILE = pathlib.Path(tempfile.mkdtemp()) / "state.json"
     sent, edits, fresh, refuse = [], [], True, False
     trouble = bot.discord.HTTPException(NS(status=400, reason="no"), "too big")
@@ -62,6 +62,26 @@ async def flow():
     bot.drawn = broken; sent.clear()
     await client.show(send, "2026-12", "the text")
     assert sent == ["the text"]                                  # falls back to text
+    # weekly posts: a month's last week is in the month's own post, and turning them on posts nothing old
+    bot.drawn, bot.render.video = (lambda cards: [b"png"] * len(cards)), lambda html: __file__
+    later = [G("2026-12-20", a=1, b=2), G("2026-12-27", a=1, b=2), G("2027-01-03", b=1, a=2), G("2027-01-10", a=3, b=3)]
+    async def update_later(**_): client.games = later; return fresh
+    client.update = update_later; state = lambda: wordle.load(bot.STATE_FILE, {})
+    real, moment = wordle.settled_day, lambda *a: (at(*a) - dt.timedelta(hours=12)).date()
+    async def tick(*a):
+        nonlocal now
+        now = at(*a); wordle.settled_day = lambda: moment(*a); sent.clear()
+        await client.check.coro(client); return [s[0][0] if isinstance(s, tuple) else s for s in sent]
+    wordle.save(bot.STATE_FILE, {"announced": "2026-11", "announced_week": "2026-12-13"}); config["weekly_posts"] = True
+    refuse = False
+    assert "December 2026 with" in (await tick(2026, 12, 28, 12))[0] and state() == {"announced": "2026-12", "announced_week": "2026-12-27"}
+    assert await tick(2026, 12, 28, 13) == [] == await tick(2027, 1, 4, 11)
+    assert (await tick(2027, 1, 4, 12))[0].startswith("⭐ **b** wins week 1 of January 2027 with 6 points!")
+    assert len(sent[0][1]) and await tick(2027, 1, 4, 13) == []
+    config["weekly_posts"] = False; assert await tick(2027, 1, 11, 12) == [] and state()["announced_week"] == "2027-01-10"
+    config["weekly_posts"] = True; assert await tick(2027, 1, 11, 13) == []
+    wordle.save(bot.STATE_FILE, {"announced": "2026-12"}); assert await tick(2027, 1, 11, 13) == []
+    wordle.settled_day = real
     config["monthly_posts"] = False; wordle.save(bot.STATE_FILE, {"announced": "2026-11"}); sent.clear()
     await client.check.coro(client); assert not sent             # held back
 asyncio.run(flow())

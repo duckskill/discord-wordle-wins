@@ -14,6 +14,10 @@ for kind, month, count in (("month", "2026-12", 4), ("winner", "2026-11", 4), ("
     assert len(made) == count and all(c.height <= board.TALLEST and len(c.alt) <= 1024 for c in made)
     for row in rows:                                                # everyone is on it
         assert sum(f">{row['player']}<" in card.html for card in made), row
+for kind, end, said in (("week", "2027-01-03", "still going"), ("week", "2026-12-20", "final result"), ("weekwinner", "2026-12-20", " Dec 14 to 20!")):
+    made = board.cards(games, pictures, kind, end, today=TODAY); week = next(w for w in wordle.weeks(games, today=TODAY) if w["end"] == end)
+    assert said in made[0].html and all(sum(f">{r['player']}<" in c.html for c in made) for r in week["standings"])
+assert board.cards(games, {}, "week", "2020-01-05") == []
 assert "still going" in html(games, "month", "2026-12", dt.date(2026, 12, 27))
 assert "final result" in html(games, "month", "2026-12")            # its last week is over
 assert "Championship points start Jan 4" in html(games, "month", "2027-01")

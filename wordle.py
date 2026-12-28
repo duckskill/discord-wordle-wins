@@ -51,8 +51,9 @@ DEFAULT_CONFIG = {
     "same_person": {},
     # What each place in a week is worth in the monthly championship, as in Formula 1.
     "week_points": [25, 18, 15, 12, 10, 8, 6, 4, 2, 1],
-    # Whether bot.py posts each month's winner by itself.
+    # Whether bot.py posts each month's winner, and each week's, by itself.
     "monthly_posts": True,
+    "weekly_posts": False,
 }
 
 # "Wordle 1,234 3/6*", "Wordle 215 X/6", "Wordle 1,000 (party emoji) 4/6"
@@ -731,6 +732,11 @@ def week_over(end, games, today):
     """Whether a week is final. It waits a day longer if the app's summary of Sunday isn't in."""
     there = any(game["date"] == end.isoformat() and game.get("complete", True) for game in games)
     return end < today - dt.timedelta(days=0 if there else 1)
+
+
+def week_name(end):
+    """Such as 'week 4 of December 2026', for the week that ends on a Sunday."""
+    return f"week {(int(end[8:]) - 1) // 7 + 1} of {month_name(end[:7])}"
 
 
 def last_sunday(month):
