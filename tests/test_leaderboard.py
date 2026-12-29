@@ -20,7 +20,9 @@ for kind, end, said in (("week", "2027-01-03", "still going"), ("week", "2026-12
 assert board.cards(games, {}, "week", "2020-01-05") == []
 assert "still going" in html(games, "month", "2026-12", dt.date(2026, 12, 27))
 assert "final result" in html(games, "month", "2026-12")            # its last week is over
-assert "Championship points start Jan 4" in html(games, "month", "2027-01")
+january = board.cards(games, {}, "month", "2027-01", today=TODAY)
+assert "Week 1 of 5, Dec 28 to Jan 3. The month ends Jan 31, 2027" in january[0].html
+assert "Championship points start Jan 4" in january[1].html
 running = board.cards(games, {}, "month", "2026-12", today=dt.date(2026, 12, 23))
 assert ", leading" in running[1].html and ">...<" in running[2].html
 tie = [G("2026-12-01", a=2, b=2, c=3)]

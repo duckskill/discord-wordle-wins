@@ -95,6 +95,10 @@ assert split["winners"]==["b"]
 even=w.championship([G("2026-12-06",a=1,b=2),G("2026-12-13",c=1,b=2)],"2026-12",[4,2],dt.date(2027,1,1))
 assert even["winners"]==["a","c"] and [r["rank"] for r in even["standings"]]==[1,1,3]                  # b has 4 too, but won no week
 assert w.championship([G("2026-12-06",a=7)],"2026-12",today=dt.date(2027,1,1))["winners"]==[]
+# January 2027 runs from December 28 to January 31, and each day adds to it
+daily=[G((dt.date(2026,12,21)+dt.timedelta(days=i)).isoformat(),a=3) for i in range(49)]
+assert [(m,g[0]["date"],g[-1]["date"],len(g)) for m,g in w.by_month(daily).items()]==[("2026-12","2026-12-21","2026-12-27",7),("2027-01","2026-12-28","2027-01-31",35),("2027-02","2027-02-01","2027-02-07",7)]
+assert [w.championship(daily[:n],"2027-01")["standings"][0]["wordle_points"] for n in (8,9,10)]==[4,8,12]
 # only one program at a time
 with w.OneAtATime():
     try:

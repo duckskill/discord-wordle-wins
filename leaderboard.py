@@ -399,8 +399,11 @@ def first_week_cards(week, date, season, pictures):
     """Before a month's first week is over nobody has championship points, so show the week."""
     rows = placed(week["standings"])
     monday = dt.date.fromisoformat(week["end"]) + dt.timedelta(days=1)
-    under = f"{date.year}, first week so far. Championship points start {monday:%b} {monday.day}"
-    head = ('<div class="head"><div class="left">Wordle points this week</div>'
+    last = wordle.last_sunday(f"{date:%Y-%m}")
+    under = (f"Week 1 of {(last.day - 1) // 7 + 1}, {span(week)}. "
+             f"The month ends {last:%b} {last.day}, {last.year}")
+    head = ('<div class="head"><div class="left">Wordle points so far. Championship points start '
+            f'{monday:%b} {monday.day}</div>'
             '<div class="total">Points</div></div>')
 
     def middle(player, row):
