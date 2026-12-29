@@ -74,13 +74,34 @@ async def flow():
         await client.check.coro(client); return [s[0][0] if isinstance(s, tuple) else s for s in sent]
     wordle.save(bot.STATE_FILE, {"announced": "2026-11", "announced_week": "2026-12-13"}); config["weekly_posts"] = True
     refuse = False
-    assert "December 2026 with" in (await tick(2026, 12, 28, 12))[0] and state() == {"announced": "2026-12", "announced_week": "2026-12-27"}
+    assert "December 2026 with" in (await tick(2026, 12, 28, 12))[0] and state() == {"announced": "2026-12", "announced_week": "2026-12-27", "daily": "2026-12-27"}
     assert await tick(2026, 12, 28, 13) == [] == await tick(2027, 1, 4, 11)
     assert (await tick(2027, 1, 4, 12))[0].startswith("⭐ **b** wins week 1 of January 2027 with 6 points!")
     assert len(sent[0][1]) and await tick(2027, 1, 4, 13) == []
     config["weekly_posts"] = False; assert await tick(2027, 1, 11, 12) == [] and state()["announced_week"] == "2027-01-10"
     config["weekly_posts"] = True; assert await tick(2027, 1, 11, 13) == []
     wordle.save(bot.STATE_FILE, {"announced": "2026-12"}); assert await tick(2027, 1, 11, 13) == []
+    # daily standings, once the app's results for a day are in
+    config["weekly_posts"] = False; config["daily_posts"] = True
+    day = lambda n, done, **s: {**G(f"2027-01-{n:02}", **s), "complete": done}
+    later = [day(11, True, a=3, b=4)]; wordle.save(bot.STATE_FILE, {"announced": "2026-12"})
+    assert await tick(2027, 1, 12, 9) == [] and state()["daily"] == "2027-01-11"       # starts with the next results
+    later = later + [day(12, False, b=2)]; assert await tick(2027, 1, 13, 1) == []         # only own posts so far
+    later[-1] = day(12, True, a=5, b=2)
+    assert await tick(2027, 1, 13, 2) == ["📊 **Standings after Tuesday, January 12**"] and await tick(2027, 1, 13, 3) == []
+    later += [day(n, True, a=3, b=4) for n in range(13, 17)]
+    assert await tick(2027, 1, 17, 2) == ["📊 **Standings after Saturday, January 16**"]     # one post after a break
+    later += [day(17, True, a=3, b=4)]
+    assert await tick(2027, 1, 18, 2) == ["📊 **Standings after Sunday, January 17**"]       # Monday morning: the full week
+    assert "final at noon" in bot.daily_message(later, "2027-01-17", today=dt.date(2027, 1, 17)) and "week 3 of January" in bot.daily_message(later, "2027-01-17")
+    assert "final at noon" in leaderboard.cards(later, {}, "week", "2027-01-17", today=dt.date(2027, 1, 17))[0].html
+    assert await tick(2027, 1, 18, 12) == [] == await tick(2027, 1, 18, 15)
+    later += [day(18, True, a=3)]; up = [{"id": "9", "content": "", "author": {"id": "42"}, "components": [{"content": "📊 **Standings after Monday, January 18**"}]}]
+    client.rest = NS(get=lambda path: up); assert await tick(2027, 1, 19, 2) == [] and state()["daily"] == "2027-01-18"
+    client.rest = NS(get=lambda path: [])
+    # PC off until after noon on the Monday a month ends: one post, not two
+    later += [day(31, True, a=3, b=4)]
+    assert "January 2027 with" in (await tick(2027, 2, 1, 13))[0] and await tick(2027, 2, 1, 14) == []
     wordle.settled_day = real
     config["monthly_posts"] = False; wordle.save(bot.STATE_FILE, {"announced": "2026-11"}); sent.clear()
     await client.check.coro(client); assert not sent             # held back

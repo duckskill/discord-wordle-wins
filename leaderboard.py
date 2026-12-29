@@ -424,7 +424,8 @@ def week_cards(week, season, party, pictures):
     if party and names:
         under = f"{' & '.join(names)} {'wins' if len(names) == 1 else 'tie for'} {span(week)}!"
     else:
-        under = f"{end:%B %Y}, {span(week)}, " + ("final result" if final else "still going")
+        under = f"{end:%B %Y}, {span(week)}, " + (
+            "final result" if final else "final at noon" if week["all_in"] else "still going")
     head = ('<div class="head"><div class="left">Wordle points</div>'
             + (f'<div>{end:%B} points</div>' if final else "") + '<div class="total">Total</div></div>')
 

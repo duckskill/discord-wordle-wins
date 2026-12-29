@@ -106,6 +106,8 @@ time. If those don't settle it, the program says the day is a best guess.
 - `monthly_posts`: `false` stops the bot posting monthly winners by itself.
 - `weekly_posts`: `true` makes the bot also post each week's winner, at noon on Monday. A month's last
   week is part of the monthly post.
+- `daily_posts`: `true` makes the bot post the week's standings every day, within 10 minutes of the Wordle
+  app's daily results.
 - `same_person`: joins two names, for example `{"Old Name": "New Name"}`.
 
 ## Privacy

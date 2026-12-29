@@ -7,8 +7,8 @@
 
 /leaderboard and /alltime answer with a picture of the full leaderboard and a video of the race.
 After a month ends it posts both, with that month's winner, in the Wordle channel. With weekly_posts
-on, it posts each week's winner too. Run wordle.py once first to connect it. Needs a few packages:
-python -m pip install -r requirements.txt
+or daily_posts on, it posts each week's winner or the daily standings too. Run wordle.py once first
+to connect it. Needs a few packages:  python -m pip install -r requirements.txt
 
     python bot.py                run in this window
     python bot.py --background   run without a window, writing to bot_log.txt
@@ -125,8 +125,16 @@ def week_message(games, end, awards=None, today=None):
     week, title = find_week(games, end, awards, today), wordle.week_name(end)
     if not week:
         return f"**Wordle, {title}**\nNo scores yet."
-    return fit(f"**Wordle, {title}** ({dates_of(week)}{'' if week['final'] else ', still going'})\n"
+    state = "" if week["final"] else ", final at noon" if week["all_in"] else ", still going"
+    return fit(f"**Wordle, {title}** ({dates_of(week)}{state})\n"
                + week_lines(week))
+
+
+def daily_message(games, date, awards=None, today=None):
+    """The standings of a day's week, for when that day's results are in."""
+    day, end = dt.date.fromisoformat(date), wordle.sunday(date).isoformat()
+    return fit(f"📊 **Standings after {day:%A}, {day:%B} {day.day}**\n"
+               + week_message(games, end, awards, today))
 
 
 def week_winner_message(games, end, awards=None, today=None):
@@ -283,12 +291,12 @@ class WordleBot(discord.Client):
         """Send the full leaderboard, then add the race to it once that is ready.
 
         `words` is the leaderboard as text, used if the pictures can't be made or sent. `posted` is
-        called as soon as the leaderboard is up, and marks a winner's post. A `week`, given as its
+        called as soon as the leaderboard is up, for posts nobody asked for. A `week`, given as its
         Sunday, has no race.
         """
         kind = "winner" if posted else "month" if month else "alltime"
         if week:
-            kind = "weekwinner" if posted else "week"
+            kind = "weekwinner" if headline.startswith("⭐") else "week"
         cards = tuple(leaderboard.cards(self.games, self.pictures, kind, week or month, self.awards))
 
         def files(pictures):
@@ -393,7 +401,9 @@ class WordleBot(discord.Client):
             if missing:
                 print(f"In #{channel.name} it is missing {' and '.join(missing)}. Ask an admin to "
                       "allow that, or monthly winners won't be posted properly.")
-            elif not self.config["monthly_posts"]:
+            elif self.config["daily_posts"]:
+                print(f"The week's standings will be posted daily in #{channel.name}.")
+            if not self.config["monthly_posts"]:
                 print("Monthly winners won't be posted, because monthly_posts is off in config.json.")
             else:
                 print(f"Monthly winners will be posted in #{channel.name}.")
@@ -401,11 +411,18 @@ class WordleBot(discord.Client):
             self.check.start()
 
     def winner_is_up(self, period):
-        """Whether this bot already posted the winner of a month, or of the week that ends on a
-        Sunday, going by the channel itself."""
-        weekly = len(period) > 7
-        name = wordle.week_name(period) if weekly else wordle.month_name(period)
-        end = dt.date.fromisoformat(period) if weekly else wordle.last_sunday(period)
+        """Whether this bot already posted something, going by the channel itself: the winner of a
+        month ("2026-12") or of the week that ends on a Sunday ("2026-12-27"), or the standings
+        after a day ("after 2026-12-28")."""
+        if period.startswith("after "):
+            end = dt.date.fromisoformat(period[6:])
+            icon, name = "📊", f"{end:%A}, {end:%B} {end.day}*"
+        elif len(period) > 7:
+            end = dt.date.fromisoformat(period)
+            icon, name = "⭐", wordle.week_name(period)
+        else:
+            end = wordle.last_sunday(period)
+            icon, name = "🏆", wordle.month_name(period)
         after = wordle.snowflake(dt.datetime.combine(end, dt.time(), dt.timezone.utc))
         while True:
             page = self.rest.get(f"/channels/{self.config['monthly_channel_id']}/messages"
@@ -413,7 +430,7 @@ class WordleBot(discord.Client):
             for message in page:
                 headline = wordle.message_text(message).split("\n")[0]
                 if message["author"]["id"] == str(self.user.id) and name in headline \
-                        and headline.startswith("⭐" if weekly else "🏆"):
+                        and headline.startswith(icon):
                     return True
             if len(page) < 100:
                 return False
@@ -455,15 +472,14 @@ class WordleBot(discord.Client):
             text = winner_message(self.games, month, self.awards)
             # The month's post also shows its last week, so that week doesn't get its own.
             await self.post_once(channel, month, text, lambda: save(
-                announced=month, announced_week=max(last, state.get("announced_week", ""))),
-                month=month)
+                announced=month, announced_week=max(last, state.get("announced_week", "")),
+                daily=max(last, state.get("daily", ""))), month=month)
             return
 
         over = [week["end"] for week in wordle.weeks(self.games, self.awards) if week["final"]]
         if over and (not self.config["weekly_posts"] or "announced_week" not in state):
             if state.get("announced_week") != over[-1]:     # so turning it on posts no old weeks
                 save(announced_week=over[-1])
-            return
         for end in (end for end in over if end > state.get("announced_week", "")):
             text = week_winner_message(self.games, end, self.awards)
             in_month_post = (self.config["monthly_posts"] and end[:7] <= state.get("announced", "")
@@ -471,8 +487,19 @@ class WordleBot(discord.Client):
             if not text or in_month_post:
                 save(announced_week=end)
                 continue
-            await self.post_once(channel, end, text, lambda: save(announced_week=end), week=end)
+            await self.post_once(channel, end, text, lambda: save(
+                announced_week=end, daily=max(end, state.get("daily", ""))), week=end)
             return
+
+        # Every day, once the app's results are in. After a break only the newest day is posted.
+        newest = max((game["date"] for game in self.games if game.get("complete", True)), default="")
+        if newest <= state.get("daily", ""):
+            return
+        if not self.config["daily_posts"] or "daily" not in state:
+            save(daily=newest)
+            return
+        await self.post_once(channel, f"after {newest}", daily_message(self.games, newest, self.awards),
+                             lambda: save(daily=newest), week=wordle.sunday(newest).isoformat())
 
     async def post_once(self, channel, period, text, posted, month=None, week=None):
         # The channel knows best: a post can go through while the answer to it gets lost.

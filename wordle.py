@@ -54,6 +54,8 @@ DEFAULT_CONFIG = {
     # Whether bot.py posts each month's winner, and each week's, by itself.
     "monthly_posts": True,
     "weekly_posts": False,
+    # Whether it posts the week's standings every day, once the Wordle app's results are in.
+    "daily_posts": False,
 }
 
 # "Wordle 1,234 3/6*", "Wordle 215 X/6", "Wordle 1,000 (party emoji) 4/6"
@@ -770,12 +772,12 @@ def ranked(rows, key):
 def weeks(games, awards=None, today=None):
     """Every week, oldest first:
 
-    {start, end, month, final, winners, standings: [{player, points, played, solved,
+    {start, end, month, final, all_in, winners, standings: [{player, points, played, solved,
     guesses, rank, award}]}
 
     `points` are Wordle points. `award` is what the place is worth in the monthly championship;
     tied players each get it in full. In a week that is still going, `final` is False and nobody
-    has an award yet.
+    has an award yet. `all_in` is True once the app's results for its Sunday are in.
     """
     awards = DEFAULT_CONFIG["week_points"] if awards is None else awards
     today = today or settled_day()
@@ -793,6 +795,8 @@ def weeks(games, awards=None, today=None):
             row["award"] = awards[row["rank"] - 1] if worth else 0
         result.append({"start": (end - dt.timedelta(days=6)).isoformat(), "end": end.isoformat(),
                        "month": end.isoformat()[:7], "final": final,
+                       "all_in": any(game["date"] == end.isoformat() and game.get("complete", True)
+                                     for game in played),
                        "winners": [r["player"] for r in rows if r["rank"] == 1 and r["points"]],
                        "standings": rows})
     return result
