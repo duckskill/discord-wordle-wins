@@ -21,6 +21,5 @@ if errorlevel 1 (
 start "" ".venv\Scripts\pythonw.exe" bot.py --background
 echo The bot is starting in the background. It will also start when you sign in to Windows.
 echo To turn it off, use "Stop Bot.bat". Its messages are in bot_log.txt.
-echo You can close this window.
-echo.
-pause
+echo This window closes by itself.
+timeout /t 15
